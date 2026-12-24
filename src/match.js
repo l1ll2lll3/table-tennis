@@ -33,7 +33,7 @@ export const TUNING = {
   toss: { time: 0.62, from: 27, strike: 40 },
   // Automatic feet: the players run by themselves and the timing of the stroke decides how good it is.
   // speed: running speed. stand: how far beside the ball they stand. reach: how far they can stretch.
-  feet: { speed: 150, stand: 17, reach: 42, stretch: 27 },
+  feet: { speed: 150, stand: 22, reach: 47, stretch: 32 },
   // Seconds between the press and the ideal moment. Up to perfect and good; later than late misses the ball.
   // lead: from the press to the contact. hold: an early swing waits until this long before the ideal moment.
   timing: { perfect: 0.05, good: 0.115, late: 0.19, lead: 0.03, hold: 0.12 },
