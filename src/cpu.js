@@ -1,31 +1,33 @@
 // Computer opponent. It only produces the same inputs a person would, so it plays by the same rules.
 
-import { TABLE, TUNING, contact, dirOf } from './match.js';
-import { CONTACT, PHYSICS, STEP, bounce, fly, overTable } from './physics.js';
+import { TABLE, TUNING, contact, dirOf, intercept } from './match.js';
+import { PHYSICS } from './physics.js';
 
 export const LEVELS = {
   // reaction: seconds before it starts to move. speed: share of full running speed.
   // miss / missSmash: chance to mistime a normal ball / a smash. smash, lob: how often it picks them.
   // cut: how often it slices, more often when the ball is low.
   // read: how far off its reading of the spin can be. spin: how much spin it puts on serves, 0 to 1.
+  // timing, slip: with automatic feet, how far off its timing is (seconds) and how often it misses outright.
+  // tempo: how fast the match runs.
   // corner: how often it aims away from the opponent instead of down the middle.
-  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2 },
-  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55 },
-  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9 },
+  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, slip: 0.05, tempo: 1.1 },
+  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, slip: 0.02, tempo: 1.3 },
+  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, slip: 0.01, tempo: 1.45 },
 };
 
 // For watching two computers play: few mistakes, and every kind of shot gets its turn.
-export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, variety: true };
+export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, slip: 0.01, tempo: 1.3, variety: true };
 
 export class Cpu {
-  constructor(side, level, random = Math.random) {
+  constructor(side, level, random = Math.random, used = {}) {
     this.side = side;
     this.dir = dirOf(side);
     this.level = level;
     this.random = random;
     this.plan = null; // for the incoming shot
     this.serveWait = null;
-    this.used = { drive: 0, cut: 0, lob: 0, smash: 0 }; // for variety
+    this.used = used; // for variety; two players can share it
   }
 
   /** Same shape as a person's input: { x, y, shot }. */
@@ -38,14 +40,9 @@ export class Cpu {
       this.serveWait -= dt;
       if (this.serveWait > 0) return idle;
       this.serveWait = null;
-      const shot = this.pickAny(['lob', 'drive', 'smash', 'cut']);
-      const either = () => (this.random() < 0.5 ? -1 : 1);
-      // Short or long, and sidespin to either side.
-      return {
-        x: shot === 'lob' ? either() : this.pickSide(match), y: either(), shot,
-        power: 0.25 + 0.7 * Math.min(1, this.level.spin + this.random() * 0.4),
-      };
+      return this.pickServe(match);
     }
+    if (match.auto) return this.thinkTiming(match);
     if (match.phase !== 'rally' || match.lastHitter === this.side) {
       this.plan = null;
       return match.phase === 'rally' ? this.walk(me, 0, match.homeY(this.side)) : idle;
@@ -66,17 +63,72 @@ export class Cpu {
     const b = match.ball;
     const past = (b.y + b.vy * (0.03 - plan.meet.late) - plan.meet.y) * -this.dir;
     if (past < 0) return input;
-    // Judge the spin, not always correctly, and fit the stroke to it.
+    return this.play(match);
+  }
+
+  /** With automatic feet there is only one thing to do: press at the right moment. */
+  thinkTiming(match) {
+    const idle = { x: 0, y: 0, shot: null };
+    if (match.phase !== 'rally' || match.canReturn !== this.side) {
+      this.plan = null;
+      return idle;
+    }
+    if (this.plan === null) {
+      const { timing, slip } = this.level;
+      // Hard hits are harder to time.
+      const spread = timing * (match.ball.pace > 430 ? 1.5 : 1);
+      const bell = (this.random() + this.random() + this.random() + this.random() - 2) * 1.73; // about -3 to 3
+      this.plan = { error: this.random() < slip ? 0.3 : bell * spread, steer: null };
+    }
+    const { plan } = this;
+    if (plan.steer !== null) return { ...plan.steer, shot: null };
+    if (match.clock < match.players[this.side].meet.at + plan.error) return idle;
+    return this.play(match);
+  }
+
+  pickServe(match) {
+    const either = () => (this.random() < 0.5 ? -1 : 1);
+    const power = 0.25 + 0.7 * Math.min(1, this.level.spin + this.random() * 0.4);
+    if (this.level.variety) {
+      // Every kind of serve in turn: the ones used least so far come first.
+      const kinds = ['drive', 'cut', 'smash', 'lob -1', 'lob 1'].flatMap((k) => [`${k}/long`, `${k}/short`]);
+      const [kind, length] = this.leastUsed(kinds).split('/');
+      const [shot, x] = kind.split(' ');
+      return { x: x ? Number(x) : this.pickSide(match), y: length === 'long' ? this.dir : -this.dir, shot, power };
+    }
+    const shot = this.pickAny(['lob', 'drive', 'smash', 'cut']);
+    // Short or long, and sidespin to either side.
+    return { x: shot === 'lob' ? either() : this.pickSide(match), y: either(), shot, power };
+  }
+
+  /** Judges the spin, not always correctly, and fits the stroke to it. */
+  play(match) {
+    const b = match.ball;
     const seen = { top: this.misjudge(b.top, b.odd), side: this.misjudge(b.side, b.odd) };
+    const rubber = match.rubbers[this.side];
     const shot = this.pickShot(b, seen.top);
-    const power = this.pickPower(shot, seen.top);
-    const { shift } = contact(shot, power, seen, match.rubbers[this.side]);
+    let power = this.pickPower(shot, seen.top);
+    if (this.level.variety && this.random() < 0.35) {
+      // Now and then a soft touch, where the spin allows it.
+      const { pop, dip } = contact(shot, 0.3, seen, rubber);
+      if (pop === 0 && dip === 0) power = 0.3;
+    }
+    const { shift } = contact(shot, power, seen, rubber);
     const aim = Math.abs(shift) > 25 ? 0 : this.pickSide(match);
-    plan.steer = {
+    this.plan.steer = {
       x: Math.min(1, Math.max(-1, aim - shift / TUNING.steer)),
       y: (this.dir * (power - TUNING.power.base)) / TUNING.power.range,
     };
-    return { ...plan.steer, shot };
+    return { ...this.plan.steer, shot };
+  }
+
+  /** The option used least so far. */
+  leastUsed(options) {
+    const count = (o) => this.used[o] ?? 0;
+    const least = Math.min(...options.map(count));
+    const pick = this.pickAny(options.filter((o) => count(o) === least));
+    this.used[pick] = count(pick) + 1;
+    return pick;
   }
 
   misjudge(spin, odd) {
@@ -95,27 +147,12 @@ export class Cpu {
 
   meetingPoint(match) {
     const b = match.ball;
-    const at = { ...b };
-    let bounced = match.canReturn === this.side;
-    // Take the ball near the top of its bounce, as far as the court allows.
-    const least = TABLE.y - (b.cut || match.isServe ? 20 : 4);
-    const wanted = () => Math.min(TUNING.area.far + 10, Math.max(least, Math.abs(at.y) + Math.abs(at.vy) * 0.24));
-    let depth = bounced ? wanted() : Infinity;
-    for (let n = 0; n < 3 / STEP && Math.abs(at.y) < depth; n += 1) {
-      const above = at.z >= CONTACT;
-      fly(at);
-      if (above && at.z < CONTACT && overTable(at)) {
-        if (bounced) break; // too short to wait for: take it just before it bounces again
-        bounced = true;
-        bounce(at);
-        depth = wanted();
-      } else if (at.z < 8) break;
-    }
+    const spot = intercept(b, this.side, { bounced: match.canReturn === this.side, isServe: match.isServe });
     // Judged by the speed of the shot itself, so a drive's kick does not make it count as a smash.
     const chance = b.pace > 430 ? this.level.missSmash : this.level.miss;
     return {
-      x: at.x,
-      y: -this.dir * Math.max(95, Math.abs(at.y) - (Math.abs(at.y) < depth ? 8 : 0)),
+      x: spot.x,
+      y: spot.y,
       late: this.random() < chance ? 0.3 : 0,
     };
   }
@@ -136,10 +173,8 @@ export class Cpu {
     if (this.level.variety) {
       const shots = ['drive', 'lob', ...(canCut ? ['cut'] : []), ...(canSmash ? ['smash'] : [])];
       // Mostly the shot used least so far, with some chance mixed in so it is not a fixed pattern.
-      const least = Math.min(...shots.map((s) => this.used[s]));
-      const shot = this.pickAny(this.random() < 0.3 ? shots : shots.filter((s) => this.used[s] === least));
-      this.used[shot] += 1;
-      return shot;
+      if (this.random() < 0.3) return this.pickAny(shots);
+      return this.leastUsed(shots);
     }
     if (canSmash && this.random() < this.level.smash) return 'smash';
     if (canCut && this.random() < this.level.cut * (height < 8 ? 1.6 : 0.7)) return 'cut';

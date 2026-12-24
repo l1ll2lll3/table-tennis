@@ -1,6 +1,6 @@
 import { Cpu, LEVELS, SHOWCASE } from './cpu.js';
 import { Drill, Feeder, LESSONS } from './drill.js';
-import { Match, RUBBERS, TABLE, dirOf } from './match.js';
+import { Match, RUBBERS, TABLE, TUNING, dirOf } from './match.js';
 import { landing, overTable } from './physics.js';
 import { VIEW, project } from './view.js';
 
@@ -42,6 +42,24 @@ const RUBBER_NOTES = {
   anti: '느리고 회전이 약함 · 상대 회전을 안 타고 뒤집어 보냄',
 };
 const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike'];
+const TIMINGS = { perfect: '정타! ', early: '빠름 · ', late: '늦음 · ', stretch: '뻗어서 · ' };
+const RUBBER_SWAP = 5; // in automatic mode both players change rubber after this many points
+// What the automatic match shows, ticked off as it happens: [name, test on a hit event].
+const FEATURES = [
+  [
+    ['드라이브', (e) => e.shot === 'drive'], ['커트', (e) => e.shot === 'cut'],
+    ['로브', (e) => e.shot === 'lob'], ['스매시', (e) => e.shot === 'smash'],
+    ['포핸드', (e) => e.hand > 0], ['백핸드', (e) => e.hand < 0],
+    ['강하게', (e) => e.shot !== 'serve' && e.power > 0.75], ['약하게', (e) => e.shot !== 'serve' && e.power < 0.45],
+    ['정타', (e) => e.timing === 'perfect'],
+  ],
+  [
+    ...[['탑스핀', 'drive', 0], ['커트', 'cut', 0], ['횡회전 ←', 'lob', -1], ['횡회전 →', 'lob', 1], ['무회전', 'smash', 0]]
+      .flatMap(([name, kind, curve]) => ['짧은', '긴'].map((length) => [`${length} ${name}`, (e) => (
+        e.shot === 'serve' && e.kind === kind && e.curve === curve && e.long === (length === '긴'))])),
+    ...Object.entries(RUBBERS).map(([key, { name }]) => [`${name} 러버`, (e) => e.rubber === key]),
+  ],
+];
 const AUTO_RESTART = 4; // seconds until the next automatic match
 const REASONS = {
   net: '네트!', out: '아웃!', double: '투 바운드!', missed: '받지 못했어요!', serve: '서브 실수!',
@@ -61,6 +79,45 @@ function spinReason(reason, was) {
   if (was.pop === 0) return '';
   if (was.top < 0) return '약한 커트를 너무 세게 걸었어요 · 더 약하게';
   return was.top > 0.1 ? '탑회전에 공이 떴어요 · 드라이브로 눌러 치기' : '횡회전에 공이 떴어요 · 드라이브로 치기';
+}
+
+const KNOCKS = {
+  // tone, how fast it dies away (seconds), noise band, share of noise
+  racket: { tone: 950, ring: 0.035, band: 1900, noise: 0.9 },
+  table: { tone: 1450, ring: 0.028, band: 3400, noise: 0.5 },
+  net: { tone: 210, ring: 0.06, band: 600, noise: 0.7 },
+};
+
+/** Plays one knock on an audio context. */
+function knockOn(ctx, out, at, kind, volume, clean) {
+  const { tone, ring, band, noise } = KNOCKS[kind];
+  const fade = (level, length) => {
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(level * volume * 0.35, at);
+    gain.gain.exponentialRampToValueAtTime(0.0005, at + length);
+    gain.connect(out);
+    return gain;
+  };
+  const tap = (freq, length, level) => {
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(freq * 1.15, at);
+    osc.frequency.exponentialRampToValueAtTime(freq, at + 0.01);
+    osc.connect(fade(level, length));
+    osc.start(at);
+    osc.stop(at + length);
+  };
+  tap(tone * (0.97 + Math.random() * 0.06), ring * 2.5, 0.8);
+  if (clean) tap(260, 0.09, 0.9); // a clean hit has some weight behind it
+  const click = ctx.createBufferSource();
+  click.buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.03), ctx.sampleRate);
+  const data = click.buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = band;
+  filter.Q.value = 1.2;
+  click.connect(filter).connect(fade(noise * 1.6, 0.03));
+  click.start(at);
 }
 
 class Controls {
@@ -107,6 +164,9 @@ class GameScene extends Phaser.Scene {
     this.mode = 1;
     this.rubbers = ['tension', 'tension'];
     this.cpus = [null, null];
+    this.autoFeet = true; // alone and in practice: the player runs by itself
+    this.tempo = 1;
+    this.freeze = 0;
 
     this.cameras.main.setZoom(ZOOM).centerOn(VIEW.width / 2, VIEW.height / 2);
     // Back to front: far player, table, net, near player. The ball moves between these layers.
@@ -126,6 +186,7 @@ class GameScene extends Phaser.Scene {
     this.trail = this.add.graphics();
     this.trailPoints = [];
     this.ball = this.add.sprite(0, 0, 'ball', '1');
+    this.cue = this.add.graphics().setDepth(7);
     this.anims.createFromAseprite('spark');
 
     this.scoreTexts = [0, 1].map((side) => this.label(side ? 274 : 206, 18, 24, COLORS[side]));
@@ -135,6 +196,8 @@ class GameScene extends Phaser.Scene {
     this.message = this.label(240, 36, 14, '#ffffff');
     this.hint = this.label(240, 49, 8, '#ffe478');
     this.shotTexts = COLORS.map((color) => this.label(0, 0, 10, color).setAlpha(0).setDepth(8));
+    this.featureTexts = FEATURES.map((list, side) => list.map(([name], n) => (
+      this.label(side ? 446 : 32, 92 + n * 9, 6.5, '#ffffff').setText(name))));
     this.createTitle();
   }
 
@@ -147,25 +210,38 @@ class GameScene extends Phaser.Scene {
 
   createTitle() {
     const shade = this.add.rectangle(240, 135, 480, 270, 0x1a1c2c, 0.82).setDepth(9);
-    this.modeText = this.label(240, 60, 16, '#ffe478');
+    this.modeText = this.label(240, 58, 16, '#ffe478');
+    this.feetText = this.label(240, 73, 8, '#ffe478');
+    this.helpText = this.label(240, 195, 8, '#c0cbdc');
     this.leftKeys = this.label(130, 150, 9, '#ffffff');
     this.rightName = this.label(350, 82, 13, COLORS[1]);
     this.rightKeys = this.label(350, 150, 9, '#ffffff');
     this.leftName = this.label(130, 82, 13, COLORS[0]);
     this.rubberMenu = [130, 350].map((x) => this.label(x, 105, 8, '#ffe478'));
     this.title = [
-      shade, ...this.rubberMenu, this.modeText, this.leftName, this.leftKeys, this.rightName, this.rightKeys,
+      shade, ...this.rubberMenu, this.modeText, this.feetText, this.helpText, this.leftName, this.leftKeys, this.rightName, this.rightKeys,
       this.label(240, 32, 26, '#ffffff').setText('도트 탁구'),
-      this.label(240, 205, 8, '#c0cbdc').setText('공이 내 쪽에 튄 뒤에 치세요. 치는 순간 좌우 키는 방향, 네트 쪽 키는 강하게, 뒤쪽 키는 약하게.\n회전에 맞지 않게 치면 네트에 걸리거나 뜨거나 아웃됩니다. 스매시는 높은 공에만 쓰세요.\n서브: 드라이브 키 탑스핀, 커트 키 커트, 로브 키 횡회전(← →로 휘는 쪽), 스매시 키 무회전 · 네트 쪽 키를 누르면 긴 서브\n11점 선취, 10:10부터는 2점 차 · P 일시정지 · M 소리 · Esc 메뉴'),
+      this.label(240, 219, 8, '#c0cbdc').setText('서브: 드라이브 키 탑스핀, 커트 키 커트, 로브 키 횡회전(← →로 휘는 쪽), 스매시 키 무회전 · 네트 쪽 키를 누르면 긴 서브\n11점 선취, 10:10부터는 2점 차 · P 일시정지 · M 소리 · Esc 메뉴'),
       this.label(240, 240, 11, '#ffe478').setText('← → 모드 · W S 빨강 러버 · ↑ ↓ 파랑 러버 · Space 또는 Enter로 시작'),
     ];
     this.showMode();
+  }
+
+  /** Two players still run by hand. Watching always uses automatic feet. */
+  get timingMode() {
+    const { cpus, drill } = MODES[this.mode];
+    return cpus[0] !== null || ((cpus[1] !== null || Boolean(drill)) && this.autoFeet);
   }
 
   showMode() {
     const { label, cpus, drill } = MODES[this.mode];
     const level = cpus[1];
     this.modeText.setText(`◀  ${label}  ▶`);
+    const timing = this.timingMode;
+    this.feetText.setText(cpus[0] || (!level && !drill) ? '' : `T  발: ${timing ? '자동 (타이밍에 집중)' : '직접 움직이기'}`);
+    this.helpText.setText(timing
+      ? '선수는 알아서 움직입니다. 공이 튄 뒤 노란 고리가 공 크기로 줄어드는 순간에 치세요.\n딱 맞으면 정타: 빠르고 날카롭습니다. 이르거나 늦으면 약하게 뜹니다. 고리가 빨가면 스매시 기회입니다.'
+      : '공이 내 쪽에 튄 뒤에 치세요. 치는 순간 좌우 키는 방향, 네트 쪽 키는 강하게, 뒤쪽 키는 약하게.\n회전에 맞지 않게 치면 네트에 걸리거나 뜨거나 아웃됩니다. 스매시는 높은 공에만 쓰세요.');
     this.leftName.setText(cpus[0] ? '빨강 (컴퓨터)' : '빨강 (아래쪽)');
     this.rubberMenu.forEach((text, side) => {
       const key = this.rubbers[side];
@@ -173,34 +249,48 @@ class GameScene extends Phaser.Scene {
       text.setText(drill && side ? '' : `${side ? '↑ ↓' : 'W S'}  ${name} 러버 (경도 ${hardness})\n${RUBBER_NOTES[key]}`);
     });
     if (cpus[0]) {
-      this.leftKeys.setText('컴퓨터끼리 경기합니다\n드라이브 · 커트\n로브 · 스매시를\n고루 섞어 칩니다');
+      this.leftKeys.setText('컴퓨터끼리 경기합니다\n모든 타법과 서브를\n빠짐없이 보여 주고\n5점마다 러버를 바꿉니다');
       this.rightName.setText('파랑 (컴퓨터)');
-      this.rightKeys.setText('칠 때마다 타구 이름이 나오고\n경기가 끝나면\n자동으로 다시 시작해요');
+      this.rightKeys.setText('나온 기술은 양옆 목록에\n노랗게 표시됩니다\n경기가 끝나면\n자동으로 다시 시작해요');
       return;
     }
-    this.leftKeys.setText('W A S D  이동\nSpace  서브 · 드라이브\nF  커트 (낮고 짧음)\nG  로브 (높고 느림)\nH  스매시 (빠름)');
+    this.leftKeys.setText((timing ? 'A D  방향 · W 강하게 · S 약하게' : 'W A S D  이동') + '\nSpace  서브 · 드라이브\nF  커트 (낮고 짧음)\nG  로브 (높고 느림)\nH  스매시 (빠름)');
     if (drill) {
       this.rightName.setText('파랑 (공 주는 기계)');
       this.rightKeys.setText('짧은 서브: 1 커트 · 2 탑스핀\n3 횡회전 ← · 4 횡회전 →\n긴 서브: 5 커트 · 6 탑스핀\n7 횡회전 ← · 8 횡회전 →\n9 회전 약한 커트 · 0 섞어서');
       return;
     }
     this.rightName.setText(level ? '파랑 (컴퓨터)' : '파랑 (위쪽)');
-    this.rightKeys.setText(level ? '빨강은 이 키로도 조작해요\n방향키  이동\nZ  드라이브 · X  커트\nC  로브 · V  스매시'
+    this.rightKeys.setText(level ? '빨강은 이 키로도 조작해요\n방향키  ' + (timing ? '방향 · 세기' : '이동') + '\nZ  드라이브 · X  커트\nC  로브 · V  스매시'
       : '방향키  이동\nEnter  서브 · 드라이브\n,  커트 (낮고 짧음)\n.  로브 (높고 느림)\n/  스매시 (빠름)');
   }
 
   startMatch() {
     const { cpus, drill } = MODES[this.mode];
-    this.cpus = drill ? [null, new Feeder()] : cpus.map((level, side) => level && new Cpu(side, level));
+    const used = {}; // the two automatic players take turns through the same list
+    this.cpus = drill ? [null, new Feeder()] : cpus.map((level, side) => level && new Cpu(side, level, Math.random, used));
     this.drill = Boolean(drill);
     this.overTime = 0;
     const rubbers = drill ? [this.rubbers[0], 'tension'] : [...this.rubbers];
-    this.match = drill ? new Drill(Math.random, rubbers) : new Match(Math.random, rubbers);
+    // The automatic match has to show all three rubbers, so the two never start with the same one.
+    if (cpus[0] && rubbers[0] === rubbers[1]) rubbers[1] = this.nextRubber(rubbers[1]);
+    const auto = this.timingMode
+      ? { speed: cpus.map((c) => c?.speed ?? 1), reaction: cpus.map((c) => c?.reaction ?? 0.12) } : null;
+    this.tempo = auto ? cpus[1]?.tempo ?? 1.1 : 1;
+    this.freeze = 0;
+    this.seen = new Set();
+    for (const text of this.featureTexts.flat()) text.setAlpha(0.45).setColor('#ffffff');
+    for (const s of this.sprites) s.anims.timeScale = this.tempo;
+    this.match = drill ? new Drill(Math.random, rubbers, auto) : new Match(Math.random, rubbers, auto);
     this.lastPoint = null;
     this.paused = false;
     this.started = true;
     this.message.setText('');
     this.title.forEach((o) => o.setVisible(false));
+  }
+
+  nextRubber(key) {
+    return RUBBER_KEYS[(RUBBER_KEYS.indexOf(key) + 1) % RUBBER_KEYS.length];
   }
 
   get auto() {
@@ -234,6 +324,10 @@ class GameScene extends Phaser.Scene {
         this.rubbers[side] = RUBBER_KEYS[at % RUBBER_KEYS.length];
         this.showMode();
       });
+      if (pressed.has('KeyT')) {
+        this.autoFeet = !this.autoFeet;
+        this.showMode();
+      }
       if (go) this.startMatch();
     } else if (pressed.has('Escape')) {
       this.openMenu();
@@ -250,8 +344,10 @@ class GameScene extends Phaser.Scene {
           if (pressed.has(`Digit${i}`)) this.match.choose(i ? i - 1 : null);
         }
       }
-      if (!this.paused) {
-        const dt = delta / 1000;
+      if (this.freeze > 0) {
+        this.freeze -= delta / 1000;
+      } else if (!this.paused) {
+        const dt = Math.min(delta / 1000, 0.1) * this.tempo;
         const solo = this.cpus[1] !== null;
         const inputs = this.cpus.map((cpu, side) => (
           cpu ? cpu.think(this.match, dt) : this.controls.read(solo ? SOLO_KEYS : KEYS[side])));
@@ -269,20 +365,27 @@ class GameScene extends Phaser.Scene {
       const smash = e.shot === 'smash';
       if (e.shot === 'serve') this.sprites[e.side].play('strike');
       else this.playStroke(e.side, 2); // jump to the contact pose
-      this.beep(smash ? 900 : e.cut ? 440 : 620, smash ? 0.09 : 0.05, 'square');
+      const clean = e.timing === 'perfect';
+      this.knock('racket', (smash ? 1.3 : e.cut ? 0.55 : 0.6 + 0.5 * e.power) * (clean ? 1.25 : e.timing && e.timing !== 'good' ? 0.5 : 1), clean);
+      if (clean) this.freeze = smash ? 0.07 : 0.035; // the picture holds for a moment on a clean hit
+      this.tick({ ...e, rubber: this.match.rubbers[e.side] });
       const at = project(e.x, e.y, e.z);
-      const spark = this.add.sprite(at.x, at.y, 'spark').setDepth(e.side ? 2.5 : 6).play('burst');
+      const spark = this.add.sprite(at.x, at.y, 'spark').setDepth(e.side ? 2.5 : 6).setScale(clean ? 1.5 : 1).play('burst');
       spark.once('animationcomplete', () => spark.destroy());
       if (smash) this.cameras.main.shake(90, 0.004);
       this.message.setText('');
       this.showShot(e, at);
     } else if (e.type === 'bounce') {
-      this.beep(380, 0.04, 'triangle');
+      this.knock('table', 1);
     } else if (e.type === 'net') {
-      this.beep(150, 0.09, 'triangle');
+      this.knock('net', 1);
     } else if (e.type === 'point') {
       this.lastPoint = spinReason(e.reason, this.match.lastContact);
       this.message.setText(this.drill ? REASONS[e.reason] : `${REASONS[e.reason]} ${NAMES[e.side]} 득점`).setColor(COLORS[e.side]);
+      if (this.auto && (this.match.scores[0] + this.match.scores[1]) % RUBBER_SWAP === 0 && this.match.winner === null) {
+        this.match.rubbers = this.match.rubbers.map((key) => this.nextRubber(key));
+        this.lastPoint = '두 선수가 러버를 바꿉니다';
+      }
       this.beep(520, 0.1, 'square', 0.15);
       this.beep(780, 0.16, 'square', 0.26);
     } else if (e.type === 'over') {
@@ -291,11 +394,21 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Ticks off what the automatic match has shown. */
+  tick(e) {
+    if (!this.auto) return;
+    FEATURES.forEach((list, side) => list.forEach(([, test], n) => {
+      if (!test(e) || this.seen.has(`${side}${n}`)) return;
+      this.seen.add(`${side}${n}`);
+      this.featureTexts[side][n].setAlpha(1).setColor('#ffe478');
+    }));
+  }
+
   showShot(e, at) {
     const text = this.shotTexts[e.side];
     this.tweens.killTweensOf(text);
     const name = e.shot === 'serve' ? serveName(e) : SHOTS[e.shot];
-    text.setText(e.shot === 'smash' || e.shot === 'serve' ? name : strength(e.power) + name).setPosition(at.x + (e.side ? 60 : 0), at.y - (e.side ? 0 : 14)).setAlpha(1);
+    text.setText(e.shot === 'smash' || e.shot === 'serve' ? (TIMINGS[e.timing] ?? '') + name : (TIMINGS[e.timing] ?? '') + strength(e.power) + name).setPosition(at.x + (e.side ? 60 : 0), at.y - (e.side ? 0 : 14)).setAlpha(1);
     this.tweens.add({ targets: text, y: text.y - 12, alpha: 0, delay: 350, duration: 350 });
   }
 
@@ -353,10 +466,12 @@ class GameScene extends Phaser.Scene {
     });
 
     this.drawBall(ball);
+    this.drawCue();
+    for (const text of this.featureTexts.flat()) text.setVisible(this.auto);
 
     if (match.phase === 'over') this.hint.setText(this.auto ? '곧 다음 경기를 시작합니다 · Esc 메뉴' : 'Space 또는 Enter로 다시 하기 · Esc 메뉴');
     else if (this.started && match.phase === 'point') this.hint.setText(this.lastPoint ?? '');
-    else if (this.drill) this.hint.setText(`${match.lesson.name}: ${match.lesson.tip} · 1~9 공 선택, 0 섞어서`);
+    else if (this.drill) this.hint.setText(`${match.lesson.name}: ${match.auto ? match.lesson.tip.replace(/^(앞으로 나가|뒤에서) /, '') : match.lesson.tip} · 1~9 공 선택, 0 섞어서`);
     else if (this.started && match.phase === 'serve') {
       const keys = this.cpus[match.server] ? '컴퓨터' : match.server
         ? 'Enter 탑스핀 · , 커트 · . 횡회전(← →) · / 무회전 · ↓ 누르면 길게'
@@ -364,6 +479,21 @@ class GameScene extends Phaser.Scene {
       this.hint.setText(`${NAMES[match.server]} 서브: ${keys}`);
     } else if (match.rally >= 5) this.hint.setText(`랠리 ${match.rally}`);
     else this.hint.setText('');
+  }
+
+  /** For the person playing: a ring that closes on the ball at the moment to hit it. */
+  drawCue() {
+    this.cue.clear();
+    const { match } = this;
+    const { meet, pressedAt } = match.players[0];
+    if (!this.started || !match.auto || this.cpus[0] || !meet || pressedAt !== null || match.phase !== 'rally') return;
+    const left = meet.at - match.clock;
+    if (left > 0.55 || left < -TUNING.timing.good) return;
+    const at = project(meet.x, meet.y, meet.z);
+    const now = Math.abs(left) <= TUNING.timing.perfect;
+    const high = meet.z - TABLE.z > TUNING.smashHeight + 2;
+    this.cue.lineStyle(now ? 2.5 : 1.5, high ? 0xff5a4d : now ? 0xffffff : 0xffe478, match.canReturn === 0 ? 1 : 0.55)
+      .strokeCircle(at.x, at.y, 7 + Math.max(0, left) * 60);
   }
 
   drawBall(ball) {
@@ -416,6 +546,13 @@ class GameScene extends Phaser.Scene {
       return;
     }
     if (sprite.anims.getName() !== key || !sprite.anims.isPlaying) sprite.play({ key, repeat: -1 });
+  }
+
+  /** Celluloid sounds: a short click of noise plus a ringing tone. racket: tak, table: tok. */
+  knock(kind, volume, clean = false) {
+    const ctx = this.sound.context;
+    if (!ctx || this.sound.mute || ctx.state !== 'running') return;
+    knockOn(ctx, ctx.destination, ctx.currentTime, kind, volume, clean);
   }
 
   beep(freq, length, wave, delay = 0) {

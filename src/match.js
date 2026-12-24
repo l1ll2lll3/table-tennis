@@ -14,7 +14,7 @@ export { TABLE };
 // so topspin comes back as backspin. hardness: sponge, on Butterfly's scale; see firmness.
 export const RUBBERS = {
   tension: { name: '텐션', hardness: 36, speed: 1, spin: 1, grab: 1, keep: 0 },
-  tacky: { name: '점착', hardness: 44, speed: 0.95, spin: 1.2, grab: 1.15, keep: 0 },
+  tacky: { name: '점착', hardness: 44, speed: 0.98, spin: 1.2, grab: 1.15, keep: 0 },
   anti: { name: '안티스핀', hardness: 25, speed: 0.8, spin: 0.28, grab: 0.2, keep: 0.45 },
 };
 
@@ -31,6 +31,12 @@ export const TUNING = {
   // A serve starts on the open palm, is thrown up (at least 16 cm by the rules) and struck on its way down.
   // Heights are above the floor, 1 is about 1 cm.
   toss: { time: 0.62, from: 27, strike: 40 },
+  // Automatic feet: the players run by themselves and the timing of the stroke decides how good it is.
+  // speed: running speed. stand: how far beside the ball they stand. reach: how far they can stretch.
+  feet: { speed: 150, stand: 17, reach: 42, stretch: 27 },
+  // Seconds between the press and the ideal moment. Up to perfect and good; later than late misses the ball.
+  // lead: from the press to the contact. hold: an early swing waits until this long before the ideal moment.
+  timing: { perfect: 0.05, good: 0.115, late: 0.19, lead: 0.03, hold: 0.12 },
   // Hit zone around the player. forward is toward the net.
   reach: { forward: 16, z: 36, rx: 34, ry: 32, rz: 30 },
   // time: flight time to the landing point. depth: 0 = at the net, 1 = table end.
@@ -62,6 +68,14 @@ export const TUNING = {
 };
 
 export const dirOf = (side) => (side === 0 ? 1 : -1);
+
+// What the timing does to a stroke. time: flight time. steer: how far to the side it can be aimed.
+// scatter: how far off the length can be. forgive: how much more of the incoming spin it copes with.
+export const QUALITY = {
+  perfect: { time: 0.88, steer: 62, scatter: 0.05, spin: 1.1, forgive: 0.1, pull: 0, short: 0 },
+  good: { time: 1, steer: 48, scatter: 0.1, spin: 1, forgive: 0, pull: 0, short: 0 },
+  off: { time: 1.25, steer: 34, scatter: 0.56, spin: 0.6, forgive: 0, pull: 30, short: 0.06 },
+};
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /** Speed and spin of a rubber for a stroke of this power. */
@@ -76,7 +90,7 @@ export function response(rubber, power) {
  * What the incoming spin does to a stroke. All 0 when the stroke suits the spin.
  * pop: goes too long or floats up. dip: falls toward the net. shift: pushed sideways.
  */
-export function contact(shot, power, { top, side }, rubber = 'tension') {
+export function contact(shot, power, { top, side }, rubber = 'tension', forgive = 0) {
   const { grab } = RUBBERS[rubber];
   const back = Math.max(0, -top);
   const over = Math.max(0, top);
@@ -98,7 +112,8 @@ export function contact(shot, power, { top, side }, rubber = 'tension') {
   const passive = shot === 'cut' || shot === 'lob';
   if (passive) up += Math.abs(side) * 0.4;
   up *= grab;
-  const { free, shift } = TUNING.misread;
+  const { shift } = TUNING.misread;
+  const free = TUNING.misread.free + forgive;
   return {
     pop: Math.max(0, up - free),
     dip: Math.max(0, -up - free),
@@ -106,9 +121,41 @@ export function contact(shot, power, { top, side }, rubber = 'tension') {
   };
 }
 
+/**
+ * Where and when (in seconds) this side should meet the ball: near the top of its bounce,
+ * as far as the court allows. bounced: the ball has already bounced on this side.
+ */
+export function intercept(b, side, { bounced = false, isServe = false } = {}) {
+  const at = { ...b };
+  let landed = bounced;
+  const least = TABLE.y - (b.cut || isServe ? 20 : 4);
+  const wanted = () => Math.min(TUNING.area.far + 10, Math.max(least, Math.abs(at.y) + Math.abs(at.vy) * 0.24));
+  let depth = landed ? wanted() : Infinity;
+  let n = 0;
+  for (; n < 3 / STEP && Math.abs(at.y) < depth; n += 1) {
+    const above = at.z >= CONTACT;
+    fly(at);
+    if (above && at.z < CONTACT && overTable(at)) {
+      if (landed) break; // too short to wait for: take it just before it bounces again
+      landed = true;
+      bounce(at);
+      depth = wanted();
+    } else if (at.z < 8) break;
+  }
+  return {
+    x: at.x,
+    y: -dirOf(side) * Math.max(95, Math.abs(at.y) - (Math.abs(at.y) < depth ? 8 : 0)),
+    z: at.z,
+    time: n * STEP,
+  };
+}
+
 export class Match {
-  constructor(random = Math.random, rubbers = ['tension', 'tension']) {
+  /** auto: null, or { speed: [near, far], reaction: [near, far] } for automatic feet. */
+  constructor(random = Math.random, rubbers = ['tension', 'tension'], auto = null) {
     this.random = random;
+    this.auto = auto;
+    this.clock = 0;
     this.rubbers = rubbers;
     this.reset();
   }
@@ -120,6 +167,7 @@ export class Match {
     this.carry = 0;
     this.players = [0, 1].map((side) => ({
       side, x: 0, y: this.homeY(side), moving: false, swingTime: null, shot: 'drive', hasHit: false,
+      meet: null, pressedAt: null, // only with automatic feet
     }));
     this.startPoint();
   }
@@ -147,6 +195,7 @@ export class Match {
     this.canReturn = null; // the side that may hit the ball now
     this.ball = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, cut: false, top: 0, side: 0, pace: 0, odd: false };
     this.lastContact = null; // what the spin did to the last return
+    for (const p of this.players) p.meet = p.pressedAt = null;
     this.holdBall();
   }
 
@@ -184,6 +233,10 @@ export class Match {
   pressSwing(p, input, events) {
     if (p.swingTime !== null || this.phase === 'point' || this.phase === 'toss') return;
     if (this.phase === 'serve' && p.side !== this.server) return;
+    if (this.auto && this.phase === 'rally') {
+      if (this.canReturn !== p.side || p.pressedAt !== null) return; // nothing to hit yet
+      p.pressedAt = this.clock;
+    }
     p.shot = input.shot;
     if (this.phase === 'serve') {
       // The keys held now decide the serve, so it does not matter when they are let go.
@@ -197,6 +250,7 @@ export class Match {
   }
 
   step(inputs, events) {
+    this.clock += STEP;
     for (const p of this.players) this.movePlayer(p, inputs[p.side]);
     if (this.phase === 'serve') {
       this.holdBall();
@@ -230,7 +284,7 @@ export class Match {
       p.swingTime += STEP;
       if (p.swingTime >= TUNING.swing.length) p.swingTime = null;
     }
-    let { x, y } = input;
+    let { x, y } = this.auto ? this.feet(p) : input;
     if (this.phase === 'point') {
       // Walk back into position for the next serve.
       const go = this.winner === null && this.pause < 1.2;
@@ -242,9 +296,58 @@ export class Match {
     p.moving = Math.hypot(x, y) > 0.1;
     const area = (this.phase === 'serve' || this.phase === 'toss') && p.side === this.server ? TUNING.serveArea : TUNING.area;
     const back = -dirOf(p.side);
-    const travel = (TUNING.playerSpeed * STEP) / length;
+    const speed = this.auto ? TUNING.feet.speed * this.auto.speed[p.side] : TUNING.playerSpeed;
+    const travel = (speed * STEP) / length;
     p.x = clamp(p.x + x * travel, -area.x, area.x);
     p.y = back * clamp((p.y + y * travel) * back, area.near, area.far);
+  }
+
+  /** Works out where this side will meet the ball and from which side it is struck. */
+  prepare(side) {
+    const p = this.players[side];
+    const dir = dirOf(side);
+    const bounced = this.canReturn === side;
+    const spot = intercept(this.ball, side, { bounced, isServe: this.isServe });
+    const { stand } = TUNING.feet;
+    // Forehand unless the backhand is clearly nearer. The choice stays once it is made.
+    const across = (spot.x - p.x) * dir;
+    const hand = p.meet?.hand ?? (across > -8 ? 1 : -1);
+    p.meet = {
+      ...spot,
+      hand,
+      at: this.clock + spot.time,
+      from: p.meet?.from ?? this.clock + this.auto.reaction[side],
+      standX: spot.x - hand * dir * stand,
+      standY: spot.y - dir * TUNING.reach.forward,
+    };
+  }
+
+  /** Where automatic feet want to go, as a direction. */
+  feet(p) {
+    let x = 0;
+    let y = this.homeY(p.side);
+    if (this.phase === 'rally' && this.lastHitter !== p.side) {
+      if (!p.meet || this.clock < p.meet.from) return { x: 0, y: 0 };
+      x = p.meet.standX;
+      y = p.meet.standY;
+    }
+    return { x: clamp((x - p.x) / 6, -1, 1), y: clamp((y - p.y) / 6, -1, 1) };
+  }
+
+  /** Automatic feet: once the swing meets the ball, how well was it timed? null = no contact now. */
+  timing(p) {
+    if (this.canReturn !== p.side || p.pressedAt === null || p.hasHit) return null;
+    const { perfect, good, late, lead, hold } = TUNING.timing;
+    const { at } = p.meet;
+    if (this.clock < Math.max(p.pressedAt + lead, at - hold)) return null;
+    const error = p.pressedAt - at;
+    const gap = Math.abs(this.ball.x - p.x);
+    if (error > late || gap > TUNING.feet.reach) return null;
+    const size = Math.abs(error);
+    let grade = size <= perfect ? 'perfect' : size <= good ? 'good' : 'off';
+    const stretched = gap > TUNING.feet.stretch;
+    if (stretched) grade = grade === 'perfect' ? 'good' : 'off';
+    return { grade, error, label: grade !== 'off' ? grade : stretched && size <= good ? 'stretch' : error < 0 ? 'early' : 'late' };
   }
 
   /** 0.25 to 0.95: holding toward the net hits harder, holding away hits softer. */
@@ -294,7 +397,12 @@ export class Match {
   }
 
   tryHit(p, input, events) {
-    const { swing, reach, shots, steer } = TUNING;
+    const { swing, reach } = TUNING;
+    if (this.auto) {
+      const timed = this.timing(p);
+      if (timed) this.strike(p, input, 0, timed, events);
+      return;
+    }
     if (this.canReturn !== p.side || p.hasHit || p.swingTime === null) return;
     if (p.swingTime < swing.activeFrom || p.swingTime > swing.activeTo) return;
     const b = this.ball;
@@ -303,26 +411,39 @@ export class Match {
     const offY = ((b.y - p.y) * dir - reach.forward) / reach.ry;
     const offZ = (b.z - reach.z) / reach.rz;
     if (offX * offX + offY * offY + offZ * offZ > 1) return;
+    this.strike(p, input, offY, null, events);
+  }
 
+  /** timed: how well it was timed with automatic feet, otherwise null. */
+  strike(p, input, offY, timed, events) {
+    const { shots } = TUNING;
+    const b = this.ball;
+    const dir = dirOf(p.side);
+    const q = timed && QUALITY[timed.grade];
+    const steer = q ? q.steer : TUNING.steer;
+    const hand = (b.x - p.x) * dir < 0 ? -1 : 1;
     const shot = shots[p.shot];
     const tooLow = p.shot === 'smash' && b.z - TABLE.z < TUNING.smashHeight;
     // Rallies slowly speed up. Hitting far in front sends the ball long, hitting late leaves it short.
     const { misread } = TUNING;
     const power = this.powerOf(p, input);
     const rubber = this.rubbers[p.side];
-    const was = contact(p.shot, power, b, rubber);
+    const was = contact(p.shot, power, b, rubber, q ? q.forgive : 0);
     this.lastContact = { ...was, shot: p.shot, top: b.top, side: b.side };
     const passive = p.shot === 'cut' || p.shot === 'lob';
     const lift = b.cut && p.shot === 'drive' ? TUNING.liftTime : 1;
     const time = shot.time * lift * Math.max(0.85, 1 - this.rally * 0.01)
       * (p.shot === 'drive' ? 1.12 - 0.2 * power : 1) * (1 + was.pop * (passive ? misread.floatTime : 0))
-      / response(rubber, power).speed;
+      / response(rubber, power).speed * (q ? q.time : 1);
     this.setSpin(p.shot, TUNING.spin[p.shot], power, rubber);
+    if (q) b.top *= q.spin;
     setSpinVector(b, dir);
-    const depth = shot.depth + offY * 0.14 + (this.random() - 0.5) * 0.08
+    const depth = shot.depth + offY * 0.14 + (this.random() - 0.5) * (q ? q.scatter : 0.08) - (q ? q.short : 0)
       + was.pop * (passive ? misread.float : misread.long);
     const targetX = input.x * steer + (1 - Math.abs(input.x)) * b.x * 0.25
-      + (this.random() - 0.5) * 12 + was.shift;
+      + (this.random() - 0.5) * 12 + was.shift
+      // Too early pulls the ball across the body, too late pushes it out to the racket side.
+      + (q ? Math.sign(timed.error) * q.pull * hand * dir : 0);
     const targetY = dir * depth * TABLE.y;
     b.pace = Math.abs(targetY - b.y) / time;
     aim(b, targetX, targetY, time);
@@ -332,7 +453,12 @@ export class Match {
     this.lastHitter = p.side;
     this.canReturn = null;
     this.rally += 1;
-    events.push({ type: 'hit', side: p.side, shot: p.shot, power, cut: b.cut, x: b.x, y: b.y, z: b.z });
+    if (this.auto) {
+      p.meet = p.pressedAt = null;
+      this.players[1 - p.side].pressedAt = null;
+      this.prepare(1 - p.side);
+    }
+    events.push({ type: 'hit', side: p.side, shot: p.shot, power, hand, timing: timed && timed.label, cut: b.cut, x: b.x, y: b.y, z: b.z });
   }
 
   moveBall(events) {
@@ -379,15 +505,18 @@ export class Match {
     const hitter = this.lastHitter;
     const other = 1 - hitter;
     if (this.isServe && !this.serveBounced) {
-      if (side === hitter) this.serveBounced = true;
-      else this.score(other, 'serve', events);
+      if (side === hitter) {
+        this.serveBounced = true;
+        if (this.auto) this.prepare(other);
+      } else this.score(other, 'serve', events);
     } else if (side === hitter) {
       this.score(other, this.isServe ? 'serve' : 'net', events);
     } else if (this.canReturn === other) {
       this.score(hitter, 'double', events);
     } else {
-      this.isServe = false;
       this.canReturn = other;
+      if (this.auto) this.prepare(other); // a net cord may have changed the path
+      this.isServe = false;
     }
   }
 
