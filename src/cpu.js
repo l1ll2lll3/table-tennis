@@ -10,10 +10,11 @@ export const LEVELS = {
   // read: how far off its reading of the spin can be. spin: how much spin it puts on serves, 0 to 1.
   // timing, slip: with automatic feet, how far off its timing is (seconds) and how often it misses outright.
   // tempo: how fast the match runs.
+  // bend: how often it plays a sidespin stroke in a rally.
   // corner: how often it aims away from the opponent instead of down the middle.
-  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, slip: 0.05, tempo: 1.1 },
-  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, slip: 0.02, tempo: 1.3 },
-  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, slip: 0.01, tempo: 1.45 },
+  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1 },
+  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3 },
+  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45 },
 };
 
 // For watching two computers play: few mistakes, and every kind of shot gets its turn.
@@ -68,6 +69,7 @@ export class Cpu {
 
   /** With automatic feet there is only one thing to do: press at the right moment. */
   thinkTiming(match) {
+    this.bends = true; // sidespin strokes belong to this way of playing
     const idle = { x: 0, y: 0, shot: null };
     if (match.phase !== 'rally' || match.canReturn !== this.side) {
       this.plan = null;
@@ -115,8 +117,10 @@ export class Cpu {
     }
     const { shift } = contact(shot, power, seen, rubber);
     const aim = Math.abs(shift) > 25 ? 0 : this.pickSide(match);
+    const x = Math.min(1, Math.max(-1, aim - shift / TUNING.steer));
     this.plan.steer = {
-      x: Math.min(1, Math.max(-1, aim - shift / TUNING.steer)),
+      x,
+      curve: shot === 'side' ? Math.sign(x) || this.pickAny([-1, 1]) : 0,
       y: (this.dir * (power - TUNING.power.base)) / TUNING.power.range,
     };
     return { ...this.plan.steer, shot };
@@ -141,7 +145,7 @@ export class Cpu {
 
   pickPower(shot, top) {
     const { base, range } = TUNING.power;
-    const wanted = shot === 'drive' && top < 0 ? -top : base + this.random() * range;
+    const wanted = (shot === 'drive' || shot === 'side') && top < 0 ? -top : base + this.random() * range;
     return Math.min(base + range, Math.max(base - range, wanted));
   }
 
@@ -171,13 +175,14 @@ export class Cpu {
     const canSmash = height > TUNING.smashHeight + 1 && top > -0.4;
     const canCut = top < 0.65; // slicing under heavy topspin sends it up
     if (this.level.variety) {
-      const shots = ['drive', 'lob', ...(canCut ? ['cut'] : []), ...(canSmash ? ['smash'] : [])];
+      const shots = ['drive', 'lob', ...(this.bends ? ['side'] : []), ...(canCut ? ['cut'] : []), ...(canSmash ? ['smash'] : [])];
       // Mostly the shot used least so far, with some chance mixed in so it is not a fixed pattern.
       if (this.random() < 0.3) return this.pickAny(shots);
       return this.leastUsed(shots);
     }
     if (canSmash && this.random() < this.level.smash) return 'smash';
     if (canCut && this.random() < this.level.cut * (height < 8 ? 1.6 : 0.7)) return 'cut';
+    if (this.bends && this.random() < this.level.bend) return 'side';
     return this.random() < this.level.lob ? 'lob' : 'drive';
   }
 

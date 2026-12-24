@@ -34,7 +34,10 @@ const MODES = [
   { label: '스핀 연습', cpus: [null, null], drill: true },
 ];
 const COLORS = ['#ff8a80', '#8ec5ff'];
-const SHOTS = { drive: '드라이브', cut: '커트', lob: '로브', smash: '스매시!' };
+// Seconds of match time: a tap up to start gives the least spin, holding for full more gives the most.
+const CHARGE = { start: 0.08, full: 0.6 };
+const CHARGE_KEYS = { smash: ['Space', 'Enter', 'NumpadEnter'], lob: 'KeyC' };
+const SHOTS = { side: '횡회전', drive: '드라이브', cut: '커트', lob: '로브', smash: '스매시!' };
 const RUBBER_KEYS = Object.keys(RUBBERS);
 const RUBBER_NOTES = {
   tension: '빠르고 잘 튀며 다루기 고른 러버',
@@ -48,7 +51,7 @@ const RUBBER_SWAP = 5; // in automatic mode both players change rubber after thi
 const FEATURES = [
   [
     ['드라이브', (e) => e.shot === 'drive'], ['커트', (e) => e.shot === 'cut'],
-    ['로브', (e) => e.shot === 'lob'], ['스매시', (e) => e.shot === 'smash'],
+    ['횡회전', (e) => e.shot === 'side'], ['로브', (e) => e.shot === 'lob'], ['스매시', (e) => e.shot === 'smash'],
     ['포핸드', (e) => e.hand > 0], ['백핸드', (e) => e.hand < 0],
     ['강하게', (e) => e.shot !== 'serve' && e.power > 0.75], ['약하게', (e) => e.shot !== 'serve' && e.power < 0.45],
     ['정타', (e) => e.timing === 'perfect'],
@@ -69,6 +72,10 @@ const SERVES = { drive: '탑스핀', cut: '커트', lob: '횡회전', smash: '�
 const TRAILS = { top: 0xffa04d, back: 0x7df0ff, side: 0xd79bff, none: 0xfff7e0 };
 
 const serveName = (e) => `${e.long ? '긴' : '짧은'} ${SERVES[e.kind]} 서브${[' ←', '', ' →'][e.curve + 1]}`;
+const shotName = (e) => {
+  const arrow = [' ←', '', ' →'][(e.curve ?? 0) + 1];
+  return (e.shot !== 'side' && e.curve ? '휘는 ' : '') + SHOTS[e.shot] + arrow;
+};
 const strength = (power) => (power > 0.75 ? '강한 ' : power < 0.45 ? '약한 ' : '');
 
 /** Why the last return went wrong, when spin was the cause. */
@@ -145,6 +152,108 @@ class Controls {
   }
 }
 
+/**
+ * Controls with automatic feet: hold a direction to load up spin, let go to hit.
+ * Up = drive, down = cut, left / right = sidespin (also together with up or down).
+ * Space = smash and C = lob, on the press. On a serve, holding C makes it long.
+ */
+class Charge {
+  constructor(controls) {
+    this.controls = controls;
+    this.reset();
+  }
+
+  reset() {
+    this.since = null; // match time when the hold began
+    this.count = 0;
+    this.way = { x: 0, y: 0 };
+    this.spent = false; // already used: wait until the keys are let go
+    this.ended = false; // the point is over
+  }
+
+  /** How much is loaded, 0 to 1. */
+  level(match) {
+    if (this.since === null) return 0;
+    return Math.min(1, Math.max(0, (match.clock - this.since - CHARGE.start) / CHARGE.full));
+  }
+
+  read(match) {
+    const { held, pressed } = this.controls;
+    // A quick tap may start and end between two frames, so a press counts as held for one frame.
+    const on = (name) => Number(SOLO_KEYS[name].some((c) => held.has(c) || pressed.has(c)));
+    const [left, right, up, down] = ['left', 'right', 'up', 'down'].map(on);
+    const count = left + right + up + down;
+    const serving = match.phase === 'serve';
+    const lob = CHARGE_KEYS.lob;
+    const long = serving && (held.has(lob) || pressed.has(lob)) ? 1 : 0;
+    const tap = CHARGE_KEYS.smash.some((c) => pressed.has(c)) ? 'smash' : !serving && pressed.has(lob) ? 'lob' : null;
+    let order = { x: 0, y: 0, shot: null };
+    // What was still held when the point ended must not turn into the next serve.
+    const ended = match.phase === 'point';
+    if (ended && !this.ended) {
+      this.since = null;
+      this.spent = count > 0;
+    }
+    this.ended = ended;
+    if (tap) {
+      // The held direction only aims these two.
+      order = { x: right - left, y: long, shot: tap, power: TUNING.power.base + TUNING.power.range * (tap === 'smash') };
+      this.since = null;
+      this.spent = count > 0;
+    } else if (this.since !== null && count < this.count) {
+      order = this.release(match, long);
+      this.since = null;
+      this.spent = count > 0;
+    } else if (count > 0 && !this.spent) {
+      this.since ??= match.clock;
+      this.way = { x: right - left, y: up - down };
+    }
+    if (count === 0) this.spent = false;
+    this.count = count;
+    return order;
+  }
+
+  release(match, long) {
+    const { x, y } = this.way;
+    if (x === 0 && y === 0) return { x: 0, y: 0, shot: null };
+    const { base, range } = TUNING.power;
+    const power = base - range + 2 * range * this.level(match);
+    // On a serve the match calls sidespin 'lob'.
+    const side = match.phase === 'serve' ? 'lob' : 'side';
+    return { x, y: long, curve: x, shot: y > 0 ? 'drive' : y < 0 ? 'cut' : side, power };
+  }
+}
+
+// Key guide shown during play. A row: [codes that light it up, key, in a rally, on a serve].
+const GUIDE_CHARGE = [
+  [['ArrowUp', 'KeyW'], '↑', '드라이브', '탑스핀'],
+  [['ArrowDown', 'KeyS'], '↓', '커트', '커트'],
+  [['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'], '← →', '횡회전', '횡회전'],
+  [CHARGE_KEYS.smash, 'Space', '스매시', '무회전'],
+  [[CHARGE_KEYS.lob], 'C', '로브', '+ 긴 서브'],
+];
+const guideManual = (keys, names) => [
+  [[...keys.left, ...keys.right, ...keys.up, ...keys.down], names[0], '이동', '이동'],
+  [keys.drive, names[1], '드라이브', '탑스핀'],
+  [keys.cut, names[2], '커트', '커트'],
+  [keys.lob, names[3], '로브', '횡회전'],
+  [keys.smash, names[4], '스매시', '무회전'],
+  [side0(keys) ? keys.up : keys.down, side0(keys) ? '+ W' : '+ ↓', '강하게', '긴 서브'],
+];
+const side0 = (keys) => keys === KEYS[0];
+const GUIDE_MANUAL = [
+  guideManual(KEYS[0], ['WASD', 'Space', 'F', 'G', 'H']),
+  guideManual(KEYS[1], ['방향키', 'Enter', ',', '.', '/']),
+];
+const digits = (...n) => n.map((d) => `Digit${d}`);
+const GUIDE_DRILL = [
+  [digits(1, 5), '1 5', '커트'], [digits(2, 6), '2 6', '탑스핀'], [digits(3, 7), '3 7', '횡회전 ←'],
+  [digits(4, 8), '4 8', '횡회전 →'], [digits(9), '9', '약한 커트'], [digits(0), '0', '섞어서'],
+];
+const GUIDE_SYSTEM = [[[], 'P', '일시정지'], [[], 'Esc', '메뉴'], [[], 'K', '안내 끄기']];
+const GUIDE_TOP = 100;
+const GUIDE_STEP = 11;
+
 class GameScene extends Phaser.Scene {
   constructor() {
     super('game');
@@ -158,6 +267,7 @@ class GameScene extends Phaser.Scene {
 
   create() {
     this.controls = new Controls();
+    this.charge = new Charge(this.controls);
     this.match = new Match();
     this.started = false;
     this.paused = false;
@@ -198,7 +308,66 @@ class GameScene extends Phaser.Scene {
     this.shotTexts = COLORS.map((color) => this.label(0, 0, 10, color).setAlpha(0).setDepth(8));
     this.featureTexts = FEATURES.map((list, side) => list.map(([name], n) => (
       this.label(side ? 446 : 32, 92 + n * 9, 6.5, '#ffffff').setText(name))));
+    this.guideOn = true;
+    this.guideBack = this.add.graphics().setDepth(1.4);
+    // Behind the players and the table, so it never hides the ball.
+    this.guides = [4, 412].map((x) => ({
+      x,
+      title: this.label(x + 32, GUIDE_TOP - 11, 7, '#ffe478').setDepth(1.5),
+      note: this.label(x + 32, 0, 6.5, '#ffe478').setDepth(1.5),
+      rows: Array.from({ length: 9 }, (_, n) => [
+        this.label(x + 13, GUIDE_TOP + n * GUIDE_STEP, 7, '#ffffff').setDepth(1.5),
+        this.label(x + 27, GUIDE_TOP + n * GUIDE_STEP, 7, '#ffffff').setOrigin(0, 0.5).setDepth(1.5),
+      ]),
+    }));
     this.createTitle();
+  }
+
+  /** What to show on one side during play: { title, rows, note }, or null. */
+  guideFor(side) {
+    const { match } = this;
+    if (!this.started || !this.guideOn || this.auto) return null;
+    const timing = Boolean(match.auto);
+    if (side === 0) {
+      const serving = match.server === 0 && (match.phase === 'serve' || match.phase === 'toss');
+      const name = serving ? 3 : 2;
+      const rows = (timing ? GUIDE_CHARGE : GUIDE_MANUAL[0]).map((r) => [r[0], r[1], r[name]]);
+      return { title: serving ? '서브' : '타법', rows, note: timing ? '화살표를\n누르고 있다가\n떼면 칩니다\n길게 = 강한 회전' : '' };
+    }
+    if (this.drill) return { title: '받을 공', rows: [...GUIDE_DRILL, ...GUIDE_SYSTEM], note: '1~4 짧은 서브\n5~8 긴 서브' };
+    if (this.cpus[1]) {
+      return { title: '도움말', rows: GUIDE_SYSTEM, note: timing ? '노란 고리가\n공 크기가\n될 때 떼세요\n빨간 고리는\nSpace!' : '공이 튄 뒤에\n치세요' };
+    }
+    const serving = match.server === 1 && (match.phase === 'serve' || match.phase === 'toss');
+    return { title: serving ? '서브' : '타법', rows: GUIDE_MANUAL[1].map((r) => [r[0], r[1], r[serving ? 3 : 2]]), note: '' };
+  }
+
+  drawGuide() {
+    const plans = [0, 1].map((side) => this.guideFor(side));
+    const { held } = this.controls;
+    // Texts are slow to redraw, so only touch them when something changed.
+    const state = JSON.stringify(plans.map((p) => p && [p.title, p.note, p.rows.map((r) => [r[1], r[2], r[0].some((c) => held.has(c))])]));
+    if (state === this.guideState) return;
+    this.guideState = state;
+    this.guideBack.clear();
+    this.guides.forEach(({ x, title, note, rows }, side) => {
+      const plan = plans[side];
+      const count = plan ? plan.rows.length : 0;
+      const lines = plan?.note ? plan.note.split('\n').length : 0;
+      const bottom = GUIDE_TOP + count * GUIDE_STEP;
+      title.setText(plan ? plan.title : '');
+      note.setText(plan ? plan.note : '').setY(bottom + lines * 5.2);
+      if (plan) {
+        this.guideBack.fillStyle(0x1a1c2c, 0.6).fillRect(x - 2, GUIDE_TOP - 18, 68, bottom - GUIDE_TOP + 14 + lines * 10.4 + 3);
+      }
+      rows.forEach(([key, name], n) => {
+        const row = plan?.rows[n];
+        const lit = Boolean(row) && row[0].some((c) => held.has(c));
+        key.setText(row ? row[1] : '').setColor(lit ? '#1a1c2c' : '#ffffff').setStroke('#1a1c2c', lit ? 0 : 5);
+        name.setText(row ? row[2] : '').setColor(lit ? '#ffe478' : '#ffffff');
+        if (row) this.guideBack.fillStyle(lit ? 0xffe478 : 0x3a4466, 1).fillRect(x, GUIDE_TOP + n * GUIDE_STEP - 4.5, 26, 9);
+      });
+    });
   }
 
   label(x, y, size, color) {
@@ -213,6 +382,7 @@ class GameScene extends Phaser.Scene {
     this.modeText = this.label(240, 58, 16, '#ffe478');
     this.feetText = this.label(240, 73, 8, '#ffe478');
     this.helpText = this.label(240, 195, 8, '#c0cbdc');
+    this.serveText = this.label(240, 213, 8, '#c0cbdc');
     this.leftKeys = this.label(130, 150, 9, '#ffffff');
     this.rightName = this.label(350, 82, 13, COLORS[1]);
     this.rightKeys = this.label(350, 150, 9, '#ffffff');
@@ -221,7 +391,8 @@ class GameScene extends Phaser.Scene {
     this.title = [
       shade, ...this.rubberMenu, this.modeText, this.feetText, this.helpText, this.leftName, this.leftKeys, this.rightName, this.rightKeys,
       this.label(240, 32, 26, '#ffffff').setText('도트 탁구'),
-      this.label(240, 219, 8, '#c0cbdc').setText('서브: 드라이브 키 탑스핀, 커트 키 커트, 로브 키 횡회전(← →로 휘는 쪽), 스매시 키 무회전 · 네트 쪽 키를 누르면 긴 서브\n11점 선취, 10:10부터는 2점 차 · P 일시정지 · M 소리 · Esc 메뉴'),
+      this.serveText,
+      this.label(240, 224.5, 8, '#c0cbdc').setText('11점 선취, 10:10부터는 2점 차 · P 일시정지 · M 소리 · K 키 안내 · Esc 메뉴'),
       this.label(240, 240, 11, '#ffe478').setText('← → 모드 · W S 빨강 러버 · ↑ ↓ 파랑 러버 · Space 또는 Enter로 시작'),
     ];
     this.showMode();
@@ -240,7 +411,7 @@ class GameScene extends Phaser.Scene {
     const timing = this.timingMode;
     this.feetText.setText(cpus[0] || (!level && !drill) ? '' : `T  발: ${timing ? '자동 (타이밍에 집중)' : '직접 움직이기'}`);
     this.helpText.setText(timing
-      ? '선수는 알아서 움직입니다. 공이 튄 뒤 노란 고리가 공 크기로 줄어드는 순간에 치세요.\n딱 맞으면 정타: 빠르고 날카롭습니다. 이르거나 늦으면 약하게 뜹니다. 고리가 빨가면 스매시 기회입니다.'
+      ? '선수는 알아서 움직입니다. 화살표를 누르고 있다가, 노란 고리가 공 크기로 줄어드는 순간에 떼세요.\n딱 맞으면 정타: 빠르고 날카롭습니다. 이르거나 늦으면 약하게 뜹니다. 고리가 빨개지면 Space로 스매시!'
       : '공이 내 쪽에 튄 뒤에 치세요. 치는 순간 좌우 키는 방향, 네트 쪽 키는 강하게, 뒤쪽 키는 약하게.\n회전에 맞지 않게 치면 네트에 걸리거나 뜨거나 아웃됩니다. 스매시는 높은 공에만 쓰세요.');
     this.leftName.setText(cpus[0] ? '빨강 (컴퓨터)' : '빨강 (아래쪽)');
     this.rubberMenu.forEach((text, side) => {
@@ -248,20 +419,26 @@ class GameScene extends Phaser.Scene {
       const { name, hardness } = RUBBERS[key];
       text.setText(drill && side ? '' : `${side ? '↑ ↓' : 'W S'}  ${name} 러버 (경도 ${hardness})\n${RUBBER_NOTES[key]}`);
     });
+    this.serveText.setText(timing
+      ? '서브: ↑ 탑스핀 · ↓ 커트 · ← → 횡회전 · Space 무회전 · C를 누른 채 넣으면 긴 서브'
+      : '서브: 드라이브 키 탑스핀, 커트 키 커트, 로브 키 횡회전(← →로 휘는 쪽), 스매시 키 무회전 · 네트 쪽 키를 누르면 긴 서브');
     if (cpus[0]) {
       this.leftKeys.setText('컴퓨터끼리 경기합니다\n모든 타법과 서브를\n빠짐없이 보여 주고\n5점마다 러버를 바꿉니다');
       this.rightName.setText('파랑 (컴퓨터)');
       this.rightKeys.setText('나온 기술은 양옆 목록에\n노랗게 표시됩니다\n경기가 끝나면\n자동으로 다시 시작해요');
       return;
     }
-    this.leftKeys.setText((timing ? 'A D  방향 · W 강하게 · S 약하게' : 'W A S D  이동') + '\nSpace  서브 · 드라이브\nF  커트 (낮고 짧음)\nG  로브 (높고 느림)\nH  스매시 (빠름)');
+    this.leftKeys.setText(timing
+      ? '↑  드라이브\n↓  커트\n← →  횡회전 (휘는 쪽)\nSpace  스매시 · C  로브\n길게 누를수록 회전이 강해요'
+      : 'W A S D  이동\nSpace  서브 · 드라이브\nF  커트 (낮고 짧음)\nG  로브 (높고 느림)\nH  스매시 (빠름)');
     if (drill) {
       this.rightName.setText('파랑 (공 주는 기계)');
       this.rightKeys.setText('짧은 서브: 1 커트 · 2 탑스핀\n3 횡회전 ← · 4 횡회전 →\n긴 서브: 5 커트 · 6 탑스핀\n7 횡회전 ← · 8 횡회전 →\n9 회전 약한 커트 · 0 섞어서');
       return;
     }
     this.rightName.setText(level ? '파랑 (컴퓨터)' : '파랑 (위쪽)');
-    this.rightKeys.setText(level ? '빨강은 이 키로도 조작해요\n방향키  ' + (timing ? '방향 · 세기' : '이동') + '\nZ  드라이브 · X  커트\nC  로브 · V  스매시'
+    this.rightKeys.setText(level ? (timing ? '누르고 있다가 떼는 순간 칩니다\n↑와 ←를 함께 누르면\n왼쪽으로 휘는 드라이브\nW A S D도 화살표와 같아요'
+      : '빨강은 이 키로도 조작해요\n방향키  이동\nZ  드라이브 · X  커트\nC  로브 · V  스매시')
       : '방향키  이동\nEnter  서브 · 드라이브\n,  커트 (낮고 짧음)\n.  로브 (높고 느림)\n/  스매시 (빠름)');
   }
 
@@ -278,6 +455,7 @@ class GameScene extends Phaser.Scene {
       ? { speed: cpus.map((c) => c?.speed ?? 1), reaction: cpus.map((c) => c?.reaction ?? 0.12) } : null;
     this.tempo = auto ? cpus[1]?.tempo ?? 1.1 : 1;
     this.freeze = 0;
+    this.charge.reset();
     this.seen = new Set();
     for (const text of this.featureTexts.flat()) text.setAlpha(0.45).setColor('#ffffff');
     for (const s of this.sprites) s.anims.timeScale = this.tempo;
@@ -309,6 +487,7 @@ class GameScene extends Phaser.Scene {
   update(time, delta) {
     const pressed = this.controls.pressed;
     const go = this.controls.read(SOLO_KEYS).shot !== null;
+    if (pressed.has('KeyK')) this.guideOn = !this.guideOn;
     if (pressed.has('KeyM')) this.sound.mute = !this.sound.mute;
     if (!this.started) {
       const turn = Number(pressed.has('ArrowRight') || pressed.has('KeyD'))
@@ -350,7 +529,8 @@ class GameScene extends Phaser.Scene {
         const dt = Math.min(delta / 1000, 0.1) * this.tempo;
         const solo = this.cpus[1] !== null;
         const inputs = this.cpus.map((cpu, side) => (
-          cpu ? cpu.think(this.match, dt) : this.controls.read(solo ? SOLO_KEYS : KEYS[side])));
+          cpu ? cpu.think(this.match, dt)
+            : this.match.auto ? this.charge.read(this.match) : this.controls.read(solo ? SOLO_KEYS : KEYS[side])));
         for (const e of this.match.update(dt, inputs)) this.handle(e);
       }
     }
@@ -363,7 +543,7 @@ class GameScene extends Phaser.Scene {
       // Drives and smashes are already wound up while the ball arrives: go straight to the push.
       const ready = this.sprites[e.side].anims.getName().startsWith('load');
       const { shot } = this.match.players[e.side];
-      this.playStroke(e.side, ready && (shot === 'drive' || shot === 'smash') ? 1 : 0);
+      this.playStroke(e.side, ready && ['drive', 'side', 'smash'].includes(shot) ? 1 : 0);
     } else if (e.type === 'hit') {
       const smash = e.shot === 'smash';
       if (e.shot === 'serve') this.sprites[e.side].play('strike');
@@ -410,7 +590,7 @@ class GameScene extends Phaser.Scene {
   showShot(e, at) {
     const text = this.shotTexts[e.side];
     this.tweens.killTweensOf(text);
-    const name = e.shot === 'serve' ? serveName(e) : SHOTS[e.shot];
+    const name = e.shot === 'serve' ? serveName(e) : shotName(e);
     text.setText(e.shot === 'smash' || e.shot === 'serve' ? (TIMINGS[e.timing] ?? '') + name : (TIMINGS[e.timing] ?? '') + strength(e.power) + name).setPosition(at.x + (e.side ? 60 : 0), at.y - (e.side ? 0 : 14)).setAlpha(1);
     this.tweens.add({ targets: text, y: text.y - 12, alpha: 0, delay: 350, duration: 350 });
   }
@@ -427,7 +607,7 @@ class GameScene extends Phaser.Scene {
     const stroke = this.stroke(side);
     // A drive has its own stroke: down on one knee, then up through the ball.
     const drive = stroke === 'backhand' ? 'drive-backhand' : 'drive';
-    const config = { key: shot === 'drive' ? drive : shot === 'smash' && stroke === 'swing' ? 'smash' : stroke, startFrame };
+    const config = { key: shot === 'drive' || shot === 'side' ? drive : shot === 'smash' && stroke === 'swing' ? 'smash' : stroke, startFrame };
     // A cut chops from high to low: the same stroke backwards.
     if (shot === 'cut') anims.playReverse(config);
     else anims.play(config);
@@ -472,13 +652,16 @@ class GameScene extends Phaser.Scene {
 
     this.drawBall(ball);
     this.drawCue();
+    this.drawCharge();
+    this.drawGuide();
     for (const text of this.featureTexts.flat()) text.setVisible(this.auto);
 
     if (match.phase === 'over') this.hint.setText(this.auto ? '곧 다음 경기를 시작합니다 · Esc 메뉴' : 'Space 또는 Enter로 다시 하기 · Esc 메뉴');
     else if (this.started && match.phase === 'point') this.hint.setText(this.lastPoint ?? '');
     else if (this.drill) this.hint.setText(`${match.lesson.name}: ${match.auto ? match.lesson.tip.replace(/^(앞으로 나가|뒤에서) /, '') : match.lesson.tip} · 1~9 공 선택, 0 섞어서`);
     else if (this.started && match.phase === 'serve') {
-      const keys = this.cpus[match.server] ? '컴퓨터' : match.server
+      const keys = this.cpus[match.server] ? '컴퓨터'
+        : match.auto ? '↑ 탑스핀 · ↓ 커트 · ← → 횡회전 · Space 무회전 · C 누른 채 길게' : match.server
         ? 'Enter 탑스핀 · , 커트 · . 횡회전(← →) · / 무회전 · ↓ 누르면 길게'
         : 'Space 탑스핀 · F 커트 · G 횡회전(A D) · H 무회전 · W 누르면 길게';
       this.hint.setText(`${NAMES[match.server]} 서브: ${keys}`);
@@ -499,6 +682,22 @@ class GameScene extends Phaser.Scene {
     const high = meet.z - TABLE.z > TUNING.smashHeight + 2;
     this.cue.lineStyle(now ? 2.5 : 1.5, high ? 0xff5a4d : now ? 0xffffff : 0xffe478, match.canReturn === 0 ? 1 : 0.55)
       .strokeCircle(at.x, at.y, 7 + Math.max(0, left) * 60);
+  }
+
+  /** A bar beside the player: how much spin is loaded, in the colour of that spin. */
+  drawCharge() {
+    const { match, charge } = this;
+    if (!this.started || !match.auto || this.cpus[0] || charge.since === null) return;
+    const s = this.sprites[0];
+    const { x, y } = charge.way;
+    const color = y > 0 ? TRAILS.top : y < 0 ? TRAILS.back : TRAILS.side;
+    const height = 46;
+    const left = s.x - 62;
+    const top = s.y - 70;
+    this.cue.fillStyle(0x1a1c2c, 0.8).fillRect(left - 1, top - 1, 8, height + 2);
+    const fill = Math.max(2, height * charge.level(match));
+    this.cue.fillStyle(color, 1).fillRect(left, top + height - fill, 6, fill);
+    if (y !== 0 && x !== 0) this.cue.fillStyle(TRAILS.side, 1).fillRect(left + 4, top + height - fill, 2, fill);
   }
 
   drawBall(ball) {

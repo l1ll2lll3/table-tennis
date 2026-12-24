@@ -45,11 +45,14 @@ export const TUNING = {
     drive: { time: 0.62, depth: 0.72 },
     smash: { time: 0.44, depth: 0.78 },
     cut: { time: 0.8, depth: 0.64 },
+    side: { time: 0.76, depth: 0.7 },
   },
   // How hard the stroke is: base, plus or minus range while holding toward / away from the net.
   power: { base: 0.6, range: 0.35 },
   // Spin put on the ball, 0 to 1, as [least, added at full power]. Plus = topspin, minus = backspin.
-  spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1] },
+  spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1], side: [0.1, 0.1] },
+  // Sidespin at full power: of the sidespin stroke, and mixed into a drive or cut.
+  curve: { alone: 0.5, mixed: 0.4 },
   // On a serve the lob key gives sidespin and the smash key no spin. servePower: a serve's usual spin.
   serveSpin: { drive: [0.35, 0.6], lob: [0, 0], smash: [0, 0], cut: [0, -1] },
   servePower: 0.85,
@@ -58,6 +61,8 @@ export const TUNING = {
   firmness: 0.4,
   // What the incoming spin does to a return that does not match it. See contact().
   misread: { free: 0.15, long: 0.9, float: 0.45, floatTime: 0.5, dip: 170, dipMost: 38, shift: 120, odd: 1.6, weak: 0.2 },
+  // Cutting a topspin ball: how much it climbs, and how much a firm stroke holds it down.
+  chop: { climb: 1.6, hold: 0.4 },
   liftTime: 1.15, // driving a cut ball back takes a slower, higher shot
   // A smash needs the ball at least this far above the table. Lower ones are driven into the net.
   smashHeight: 14,
@@ -100,10 +105,13 @@ export function contact(shot, power, { top, side }, rubber = 'tension', forgive 
     // Against topspin a timid stroke just lets the ball climb off the racket.
     if (back > 0) up = power - back;
     else up = Math.max(0, over - power);
+  } else if (shot === 'side') {
+    // Brushing round the side minds the other spins less, but still has to match them.
+    up = (back > 0 ? power - back : Math.max(0, over - power)) * 0.6;
   } else if (shot === 'cut') {
     // Slicing under topspin sends it up. A firm chop holds it better.
     if (back > 0) up = Math.min(0, power - back) * 0.5;
-    else up = Math.max(0, over * 1.3 - power * 0.5);
+    else up = Math.max(0, over * TUNING.chop.climb - power * TUNING.chop.hold);
   } else if (shot === 'lob') {
     up = over * 0.5 - back * 0.4;
   } else {
@@ -212,8 +220,9 @@ export class Match {
 
   /**
    * inputs: [{ x, y, shot }, ...]. x and y are the direction held, -1 to 1, y plus = up the screen.
-   * power (optional) sets the spin of a serve.
-   * shot is 'drive', 'lob', 'smash' or 'cut' on the frame its key is pressed, otherwise null.
+   * power (optional) sets the spin of a serve and, with automatic feet, the strength of a stroke.
+   * curve (optional, only with automatic feet): -1 or 1 bends a stroke to the left or right.
+   * shot is 'drive', 'lob', 'smash', 'cut' or 'side' (a rally stroke only) on the frame its key is pressed, otherwise null.
    */
   update(dt, inputs) {
     const events = [];
@@ -236,6 +245,7 @@ export class Match {
     if (this.auto && this.phase === 'rally') {
       if (this.canReturn !== p.side || p.pressedAt !== null) return; // nothing to hit yet
       p.pressedAt = this.clock;
+      p.order = { ...input }; // the keys may be let go before the racket arrives
     }
     p.shot = input.shot;
     if (this.phase === 'serve') {
@@ -402,7 +412,7 @@ export class Match {
     const { swing, reach } = TUNING;
     if (this.auto) {
       const timed = this.timing(p);
-      if (timed) this.strike(p, input, 0, timed, events);
+      if (timed) this.strike(p, p.order, 0, timed, events);
       return;
     }
     if (this.canReturn !== p.side || p.hasHit || p.swingTime === null) return;
@@ -428,17 +438,21 @@ export class Match {
     const tooLow = p.shot === 'smash' && b.z - TABLE.z < TUNING.smashHeight;
     // Rallies slowly speed up. Hitting far in front sends the ball long, hitting late leaves it short.
     const { misread } = TUNING;
-    const power = this.powerOf(p, input);
+    const power = input.power ?? this.powerOf(p, input);
     const rubber = this.rubbers[p.side];
     const was = contact(p.shot, power, b, rubber, q ? q.forgive : 0);
     this.lastContact = { ...was, shot: p.shot, top: b.top, side: b.side };
     const passive = p.shot === 'cut' || p.shot === 'lob';
-    const lift = b.cut && p.shot === 'drive' ? TUNING.liftTime : 1;
+    const lift = b.cut && (p.shot === 'drive' || p.shot === 'side') ? TUNING.liftTime : 1;
     const time = shot.time * lift * Math.max(0.85, 1 - this.rally * 0.01)
       * (p.shot === 'drive' ? 1.12 - 0.2 * power : 1) * (1 + was.pop * (passive ? misread.floatTime : 0))
       / response(rubber, power).speed * (q ? q.time : 1);
     this.setSpin(p.shot, TUNING.spin[p.shot], power, rubber);
     if (q) b.top *= q.spin;
+    if (q && input.curve) {
+      const { alone, mixed } = TUNING.curve;
+      b.side = input.curve * (p.shot === 'side' ? alone : mixed) * power * response(rubber, power).spin * q.spin;
+    }
     setSpinVector(b, dir);
     const depth = shot.depth + offY * 0.14 + (this.random() - 0.5) * (q ? q.scatter : 0.08) - (q ? q.short : 0)
       + was.pop * (passive ? misread.float : misread.long);
@@ -460,7 +474,7 @@ export class Match {
       this.players[1 - p.side].pressedAt = null;
       this.prepare(1 - p.side);
     }
-    events.push({ type: 'hit', side: p.side, shot: p.shot, power, hand, timing: timed && timed.label, cut: b.cut, x: b.x, y: b.y, z: b.z });
+    events.push({ type: 'hit', side: p.side, shot: p.shot, power, hand, curve: Math.sign(b.side), timing: timed && timed.label, cut: b.cut, x: b.x, y: b.y, z: b.z });
   }
 
   moveBall(events) {
