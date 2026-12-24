@@ -14,17 +14,19 @@ DIRECTIONS = ["forward", "reverse", "pingpong", "pingpong_reverse"]
 def export(src, out):
     w, h, frames, tags = read_ase(src)
     n = len(frames)
-    sheet = bytearray(w * n * h * 4)
+    cols = min(n, max(1, 2048 // w))  # wrap into rows: some graphics cards stop at 4096 pixels
+    rows = -(-n // cols)
+    sheet = bytearray(w * cols * h * rows * 4)
     for f, (px, _) in enumerate(frames):
         for y in range(h):
-            at = (y * w * n + f * w) * 4
+            at = ((f // cols * h + y) * cols + f % cols) * w * 4
             sheet[at:at + w * 4] = px[y * w * 4:(y + 1) * w * 4]
-    write_png(out / f"{src.stem}.png", w * n, h, sheet)
+    write_png(out / f"{src.stem}.png", w * cols, h * rows, sheet)
 
     data = {
         "frames": [{
             "filename": str(f),
-            "frame": {"x": f * w, "y": 0, "w": w, "h": h},
+            "frame": {"x": f % cols * w, "y": f // cols * h, "w": w, "h": h},
             "rotated": False, "trimmed": False,
             "spriteSourceSize": {"x": 0, "y": 0, "w": w, "h": h},
             "sourceSize": {"w": w, "h": h},
@@ -32,7 +34,7 @@ def export(src, out):
         } for f, (_, duration) in enumerate(frames)],
         "meta": {
             "image": f"{src.stem}.png", "format": "RGBA8888",
-            "size": {"w": w * n, "h": h}, "scale": "1",
+            "size": {"w": w * cols, "h": h * rows}, "scale": "1",
             "frameTags": [{"name": t, "from": a, "to": b, "direction": DIRECTIONS[d]}
                           for t, a, b, d in tags],
         },

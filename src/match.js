@@ -1,13 +1,24 @@
-// Table tennis rules and physics. No Phaser in here, so it can be run and tested on its own.
+// Table tennis rules and strokes. The flight of the ball is in physics.js. No Phaser in here, so it can be run and tested on its own.
 // x: left/right as seen on screen, y: depth (minus = near the camera), z: height above the floor.
 // Side 0 is the near player, side 1 the far one. The net is at y = 0. Time is in seconds.
 
-export const TABLE = { x: 76, y: 130, z: 24, netX: 82, netTop: 34 };
+import {
+  CONTACT, PHYSICS, STEP, TABLE, aim, aimAtNet, aimServe, bounce, fly, overTable, setSpinVector,
+} from './physics.js';
+
+export { TABLE };
+
+// Tension is the yardstick (1). Sources are in the README.
+// speed, spin: what the rubber gives the ball. grab: how much the incoming spin acts on it.
+// keep: share of the incoming spin that stays on the ball. Seen from the other side it is reversed,
+// so topspin comes back as backspin. hardness: sponge, on Butterfly's scale; see firmness.
+export const RUBBERS = {
+  tension: { name: '텐션', hardness: 36, speed: 1, spin: 1, grab: 1, keep: 0 },
+  tacky: { name: '점착', hardness: 44, speed: 0.95, spin: 1.2, grab: 1.15, keep: 0 },
+  anti: { name: '안티스핀', hardness: 25, speed: 0.8, spin: 0.28, grab: 0.2, keep: 0.45 },
+};
 
 export const TUNING = {
-  gravity: 340,
-  bounce: 0.88,
-  serveSkid: 0.57, // a serve stays low after the receiver's bounce, so it can't be smashed
   ballRadius: 2.5,
   playerSpeed: 185,
   winScore: 11,
@@ -17,6 +28,9 @@ export const TUNING = {
   home: 160,
   // Swing timing: the racket can hit only between activeFrom and activeTo.
   swing: { length: 0.3, activeFrom: 0.02, activeTo: 0.17 },
+  // A serve starts on the open palm, is thrown up (at least 16 cm by the rules) and struck on its way down.
+  // Heights are above the floor, 1 is about 1 cm.
+  toss: { time: 0.62, from: 27, strike: 40 },
   // Hit zone around the player. forward is toward the net.
   reach: { forward: 16, z: 36, rx: 34, ry: 32, rz: 30 },
   // time: flight time to the landing point. depth: 0 = at the net, 1 = table end.
@@ -26,28 +40,76 @@ export const TUNING = {
     smash: { time: 0.44, depth: 0.78 },
     cut: { time: 0.8, depth: 0.64 },
   },
-  // Backspin: a cut ball floats low (less gravity), then slows down and stays low after its bounce.
-  cut: { gravity: 0.62, slow: 0.62, bounce: 0.72, serveBounce: 0.95 },
+  // How hard the stroke is: base, plus or minus range while holding toward / away from the net.
+  power: { base: 0.6, range: 0.35 },
+  // Spin put on the ball, 0 to 1, as [least, added at full power]. Plus = topspin, minus = backspin.
+  spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1] },
+  // On a serve the lob key gives sidespin and the smash key no spin. servePower: a serve's usual spin.
+  serveSpin: { drive: [0.35, 0.6], lob: [0, 0], smash: [0, 0], cut: [0, -1] },
+  servePower: 0.85,
+  maxSpin: { top: 1.1, back: 1, side: 0.95 },
+  // A hard sponge gives more to a hard stroke and less to a soft one. A soft sponge is the opposite.
+  firmness: 0.4,
+  // What the incoming spin does to a return that does not match it. See contact().
+  misread: { free: 0.15, long: 0.9, float: 0.45, floatTime: 0.5, dip: 170, dipMost: 38, shift: 120, odd: 1.6, weak: 0.2 },
   liftTime: 1.15, // driving a cut ball back takes a slower, higher shot
   // A smash needs the ball at least this far above the table. Lower ones are driven into the net.
   smashHeight: 14,
-  serveDepth: { lob: 0.85, drive: 0.62, smash: 0.4, cut: 0.5 },
+  // Where a serve lands. A short one has to be fetched over the table, a long one lands near the end.
+  // A short cut lands a little further on, as it hardly moves forward after its bounce.
+  serveDepth: { short: { lob: 0.42, drive: 0.36, smash: 0.42, cut: 0.5 }, long: { lob: 0.84, drive: 0.84, smash: 0.84, cut: 0.86 } },
   steer: 50, // how far to the side the ball goes when left or right is held
 };
 
-const STEP = 1 / 240;
 export const dirOf = (side) => (side === 0 ? 1 : -1);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-/** Seconds until a falling ball reaches the table surface. */
-export function timeToTable(b) {
-  const drop = Math.max(0, b.z - TABLE.z - TUNING.ballRadius);
-  return (b.vz + Math.sqrt(b.vz * b.vz + 2 * b.g * drop)) / b.g;
+/** Speed and spin of a rubber for a stroke of this power. */
+export function response(rubber, power) {
+  const { hardness, speed, spin } = RUBBERS[rubber];
+  const hard = (hardness - RUBBERS.tension.hardness) / 8;
+  const gain = 1 + TUNING.firmness * hard * (power - TUNING.power.base);
+  return { speed: speed * (1 + (gain - 1) / 2), spin: spin * gain };
+}
+
+/**
+ * What the incoming spin does to a stroke. All 0 when the stroke suits the spin.
+ * pop: goes too long or floats up. dip: falls toward the net. shift: pushed sideways.
+ */
+export function contact(shot, power, { top, side }, rubber = 'tension') {
+  const { grab } = RUBBERS[rubber];
+  const back = Math.max(0, -top);
+  const over = Math.max(0, top);
+  let up = 0;
+  if (shot === 'drive') {
+    // Brushing up has to match the backspin: too much flies long, too little drops into the net.
+    // Against topspin a timid stroke just lets the ball climb off the racket.
+    if (back > 0) up = power - back;
+    else up = Math.max(0, over - power);
+  } else if (shot === 'cut') {
+    // Slicing under topspin sends it up. A firm chop holds it better.
+    if (back > 0) up = Math.min(0, power - back) * 0.5;
+    else up = Math.max(0, over * 1.3 - power * 0.5);
+  } else if (shot === 'lob') {
+    up = over * 0.5 - back * 0.4;
+  } else {
+    up = -back * 0.7;
+  }
+  const passive = shot === 'cut' || shot === 'lob';
+  if (passive) up += Math.abs(side) * 0.4;
+  up *= grab;
+  const { free, shift } = TUNING.misread;
+  return {
+    pop: Math.max(0, up - free),
+    dip: Math.max(0, -up - free),
+    shift: -side * grab * shift * (passive ? 1 : 1 - power * 0.4),
+  };
 }
 
 export class Match {
-  constructor(random = Math.random) {
+  constructor(random = Math.random, rubbers = ['tension', 'tension']) {
     this.random = random;
+    this.rubbers = rubbers;
     this.reset();
   }
 
@@ -75,32 +137,33 @@ export class Match {
   }
 
   startPoint() {
-    this.phase = 'serve'; // serve -> rally -> point -> serve ... -> over
+    this.phase = 'serve'; // serve -> toss -> rally -> point -> serve ... -> over
     this.pause = 0;
+    this.toss = null; // while the ball is thrown up: { time, input }
     this.rally = 0;
     this.lastHitter = null;
     this.isServe = false; // true until the serve has bounced on both sides
     this.serveBounced = false;
     this.canReturn = null; // the side that may hit the ball now
-    this.ball = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, g: TUNING.gravity, cut: false };
+    this.ball = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, cut: false, top: 0, side: 0, pace: 0, odd: false };
+    this.lastContact = null; // what the spin did to the last return
     this.holdBall();
-  }
-
-  // True from a cut's bounce on the receiver's side on: the spin has been spent.
-  get spinSpent() {
-    return this.canReturn !== null || this.phase !== 'rally';
   }
 
   holdBall() {
     const p = this.players[this.server];
     const dir = dirOf(this.server);
-    this.ball.x = p.x + dir * 12;
+    const { time, from, strike } = TUNING.toss;
+    const t = this.toss ? this.toss.time : 0;
+    const up = (strike - from) / time + 0.5 * PHYSICS.gravity * time;
+    this.ball.x = p.x + dir * (9 + (3 * t) / time);
     this.ball.y = p.y + dir * 14;
-    this.ball.z = 40;
+    this.ball.z = from + up * t - 0.5 * PHYSICS.gravity * t * t;
   }
 
   /**
    * inputs: [{ x, y, shot }, ...]. x and y are the direction held, -1 to 1, y plus = up the screen.
+   * power (optional) sets the spin of a serve.
    * shot is 'drive', 'lob', 'smash' or 'cut' on the frame its key is pressed, otherwise null.
    */
   update(dt, inputs) {
@@ -119,19 +182,30 @@ export class Match {
   }
 
   pressSwing(p, input, events) {
-    if (p.swingTime !== null || this.phase === 'point') return;
+    if (p.swingTime !== null || this.phase === 'point' || this.phase === 'toss') return;
     if (this.phase === 'serve' && p.side !== this.server) return;
-    p.swingTime = 0;
     p.shot = input.shot;
+    if (this.phase === 'serve') {
+      // The keys held now decide the serve, so it does not matter when they are let go.
+      this.phase = 'toss';
+      this.toss = { time: 0, input: { ...input } };
+      return;
+    }
+    p.swingTime = 0;
     p.hasHit = false;
     events.push({ type: 'swing', side: p.side });
-    if (this.phase === 'serve') this.serve(p, input, events);
   }
 
   step(inputs, events) {
     for (const p of this.players) this.movePlayer(p, inputs[p.side]);
     if (this.phase === 'serve') {
       this.holdBall();
+      return;
+    }
+    if (this.phase === 'toss') {
+      this.toss.time = Math.min(TUNING.toss.time, this.toss.time + STEP);
+      this.holdBall();
+      if (this.toss.time >= TUNING.toss.time) this.serve(this.players[this.server], this.toss.input, events);
       return;
     }
     if (this.phase === 'rally') {
@@ -163,35 +237,64 @@ export class Match {
       x = go ? clamp(-p.x / 4, -1, 1) : 0;
       y = go ? clamp((this.homeY(p.side) - p.y) / 4, -1, 1) : 0;
     }
+    if (this.phase === 'toss' && p.side === this.server) x = y = 0; // feet planted
     const length = Math.max(1, Math.hypot(x, y)); // diagonals are not faster
     p.moving = Math.hypot(x, y) > 0.1;
-    const area = this.phase === 'serve' && p.side === this.server ? TUNING.serveArea : TUNING.area;
+    const area = (this.phase === 'serve' || this.phase === 'toss') && p.side === this.server ? TUNING.serveArea : TUNING.area;
     const back = -dirOf(p.side);
     const travel = (TUNING.playerSpeed * STEP) / length;
     p.x = clamp(p.x + x * travel, -area.x, area.x);
     p.y = back * clamp((p.y + y * travel) * back, area.near, area.far);
   }
 
-  serve(p, input, events) {
-    const { gravity: g, bounce, ballRadius, serveDepth, steer } = TUNING;
+  /** 0.25 to 0.95: holding toward the net hits harder, holding away hits softer. */
+  powerOf(p, input) {
+    const { base, range } = TUNING.power;
+    return base + range * clamp(input.y * dirOf(p.side), -1, 1);
+  }
+
+  setSpin(shot, [least, added], power, rubber) {
+    const { maxSpin } = TUNING;
     const b = this.ball;
-    const down = 98;
-    const impact = Math.sqrt(down * down + 2 * g * (b.z - TABLE.z - ballRadius));
-    const time = (impact - down) / g + (2 * bounce * impact) / g;
-    const depth = serveDepth[p.shot] + (this.random() - 0.5) * 0.06;
-    b.vx = (input.x * steer + (this.random() - 0.5) * 12 - b.x) / time;
-    b.vy = (dirOf(p.side) * depth * TABLE.y - b.y) / time;
-    b.vz = -down;
-    b.cut = p.shot === 'cut';
+    const own = (least + added * power) * response(rubber, power).spin;
+    b.top = clamp(own - b.top * RUBBERS[rubber].keep, -maxSpin.back, maxSpin.top);
+    b.cut = shot === 'cut' && b.top < 0;
+    b.odd = RUBBERS[rubber].keep > 0; // the spin does not match the stroke, so it is hard to read
+    b.side = 0;
+  }
+
+  serve(p, input, events) {
+    const { serveDepth, steer } = TUNING;
+    const b = this.ball;
+    const long = input.y * dirOf(p.side) > 0; // toward the net is held
+    const depth = serveDepth[long ? 'long' : 'short'][p.shot] + (this.random() - 0.5) * 0.06;
+    const power = input.power ?? TUNING.servePower;
+    const rubber = this.rubbers[p.side];
+    this.setSpin(p.shot, TUNING.serveSpin[p.shot], power, rubber);
+    if (p.shot === 'lob') {
+      // Curves toward the side held, or to the server's right.
+      b.side = (Math.sign(input.x) || dirOf(p.side))
+        * Math.min(TUNING.maxSpin.side, power * response(rubber, power).spin);
+    }
+    const dir = dirOf(p.side);
+    setSpinVector(b, dir);
+    const x = input.x * steer * (b.side ? 0 : 1) + (this.random() - 0.5) * 12;
+    b.pace = 0;
+    // From a corner a full sidespin may leave the table: then use a little less.
+    for (let n = 0; n < 8 && !aimServe(b, x, dir * depth * TABLE.y); n += 1) {
+      b.side *= 0.85;
+      setSpinVector(b, dir);
+    }
+    p.swingTime = 0;
     p.hasHit = true;
     this.phase = 'rally';
     this.isServe = true;
     this.lastHitter = p.side;
-    events.push({ type: 'hit', side: p.side, shot: 'serve', cut: b.cut, x: b.x, y: b.y, z: b.z });
+    events.push({ type: 'hit', side: p.side, shot: 'serve', kind: p.shot, power, long, curve: Math.sign(b.side), cut: b.cut, x: b.x, y: b.y, z: b.z });
   }
 
   tryHit(p, input, events) {
-    const { swing, reach, shots, ballRadius, steer } = TUNING;
+    const { swing, reach, shots, steer } = TUNING;
     if (this.canReturn !== p.side || p.hasHit || p.swingTime === null) return;
     if (p.swingTime < swing.activeFrom || p.swingTime > swing.activeTo) return;
     const b = this.ball;
@@ -204,38 +307,40 @@ export class Match {
     const shot = shots[p.shot];
     const tooLow = p.shot === 'smash' && b.z - TABLE.z < TUNING.smashHeight;
     // Rallies slowly speed up. Hitting far in front sends the ball long, hitting late leaves it short.
+    const { misread } = TUNING;
+    const power = this.powerOf(p, input);
+    const rubber = this.rubbers[p.side];
+    const was = contact(p.shot, power, b, rubber);
+    this.lastContact = { ...was, shot: p.shot, top: b.top, side: b.side };
+    const passive = p.shot === 'cut' || p.shot === 'lob';
     const lift = b.cut && p.shot === 'drive' ? TUNING.liftTime : 1;
-    const time = shot.time * lift * Math.max(0.85, 1 - this.rally * 0.01);
-    b.cut = p.shot === 'cut';
-    b.g = TUNING.gravity * (b.cut ? TUNING.cut.gravity : 1);
-    const { g } = b;
-    const depth = shot.depth + offY * 0.14 + (this.random() - 0.5) * 0.08;
+    const time = shot.time * lift * Math.max(0.85, 1 - this.rally * 0.01)
+      * (p.shot === 'drive' ? 1.12 - 0.2 * power : 1) * (1 + was.pop * (passive ? misread.floatTime : 0))
+      / response(rubber, power).speed;
+    this.setSpin(p.shot, TUNING.spin[p.shot], power, rubber);
+    setSpinVector(b, dir);
+    const depth = shot.depth + offY * 0.14 + (this.random() - 0.5) * 0.08
+      + was.pop * (passive ? misread.float : misread.long);
     const targetX = input.x * steer + (1 - Math.abs(input.x)) * b.x * 0.25
-      + (this.random() - 0.5) * 12;
-    b.vx = (targetX - b.x) / time;
-    b.vy = (dir * depth * TABLE.y - b.y) / time;
-    b.vz = (TABLE.z + ballRadius - b.z) / time + 0.5 * g * time;
-    if (tooLow) {
-      const toNet = -b.y / b.vy;
-      b.vz = (TABLE.z + 5 - b.z) / toNet + 0.5 * g * toNet;
-    }
+      + (this.random() - 0.5) * 12 + was.shift;
+    const targetY = dir * depth * TABLE.y;
+    b.pace = Math.abs(targetY - b.y) / time;
+    aim(b, targetX, targetY, time);
+    if (was.dip > 0) b.vz -= (Math.min(misread.dipMost, was.dip * misread.dip) * b.vy) / -b.y;
+    if (tooLow) aimAtNet(b, TABLE.z + 5);
     p.hasHit = true;
     this.lastHitter = p.side;
     this.canReturn = null;
     this.rally += 1;
-    events.push({ type: 'hit', side: p.side, shot: p.shot, cut: b.cut, x: b.x, y: b.y, z: b.z });
+    events.push({ type: 'hit', side: p.side, shot: p.shot, power, cut: b.cut, x: b.x, y: b.y, z: b.z });
   }
 
   moveBall(events) {
-    const { bounce, cut, ballRadius: r } = TUNING;
+    const { ballRadius: r } = TUNING;
     const b = this.ball;
     const y0 = b.y;
     const z0 = b.z;
-    const { g } = b;
-    b.x += b.vx * STEP;
-    b.y += b.vy * STEP;
-    b.z += b.vz * STEP - 0.5 * g * STEP * STEP;
-    b.vz -= g * STEP;
+    fly(b);
 
     if (y0 * b.y <= 0 && y0 !== b.y && Math.abs(b.x) < TABLE.netX
         && b.z - r < TABLE.netTop && b.z > TABLE.z) {
@@ -249,22 +354,14 @@ export class Match {
         b.vx *= 0.3;
         b.y = from * (r + 1);
       }
-      b.g = TUNING.gravity;
+      b.wx *= 0.3; // the net takes most of the spin off
+      b.wy *= 0.3;
+      b.wz *= 0.3;
       events.push({ type: 'net', x: b.x, y: b.y, z: b.z });
     }
 
-    const top = TABLE.z + r;
-    if (z0 >= top && b.z < top && Math.abs(b.x) <= TABLE.x && Math.abs(b.y) <= TABLE.y) {
-      b.z = top;
-      const skids = this.isServe && this.serveBounced && this.phase === 'rally';
-      b.vz = -b.vz * (skids ? TUNING.serveSkid : bounce);
-      // The spin bites on the receiver's side (a serve bounces on the server's side first).
-      if (b.cut && !this.spinSpent && (skids || !this.isServe)) {
-        b.vz *= skids ? cut.serveBounce : cut.bounce;
-        b.vx *= cut.slow;
-        b.vy *= cut.slow;
-        b.g = TUNING.gravity;
-      }
+    if (z0 >= CONTACT && b.z < CONTACT && overTable(b)) {
+      bounce(b);
       events.push({ type: 'bounce', x: b.x, y: b.y, z: TABLE.z });
       if (this.phase === 'rally') this.judgeBounce(b.y < 0 ? 0 : 1, events);
     } else if (b.z < r && b.vz < 0) {
