@@ -945,6 +945,160 @@
     "h": 65
    },
    "duration": 100
+  },
+  {
+   "filename": "43",
+   "frame": {
+    "x": 1080,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 60
+  },
+  {
+   "filename": "44",
+   "frame": {
+    "x": 1152,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 180
+  },
+  {
+   "filename": "45",
+   "frame": {
+    "x": 1224,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 45
+  },
+  {
+   "filename": "46",
+   "frame": {
+    "x": 1296,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 40
+  },
+  {
+   "filename": "47",
+   "frame": {
+    "x": 1368,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 90
+  },
+  {
+   "filename": "48",
+   "frame": {
+    "x": 1440,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 110
+  },
+  {
+   "filename": "49",
+   "frame": {
+    "x": 1512,
+    "y": 65,
+    "w": 72,
+    "h": 65
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 72,
+    "h": 65
+   },
+   "sourceSize": {
+    "w": 72,
+    "h": 65
+   },
+   "duration": 100
   }
  ],
  "meta": {
@@ -1032,6 +1186,18 @@
     "name": "strike",
     "from": 40,
     "to": 42,
+    "direction": "forward"
+   },
+   {
+    "name": "load-smash",
+    "from": 43,
+    "to": 44,
+    "direction": "forward"
+   },
+   {
+    "name": "smash",
+    "from": 45,
+    "to": 49,
     "direction": "forward"
    }
   ]

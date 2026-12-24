@@ -88,7 +88,7 @@ P 일시정지, M 소리 켜기/끄기, Esc 메뉴
 
 ## 그림 고치기
 
-1. `art/*.aseprite`를 Aseprite에서 고쳐 저장합니다. 태그 이름(`idle`, `run`, `swing`(포핸드), `backhand`, `win`, `lose`, `load`·`drive`(무릎을 굽혔다 펴는 드라이브, `-backhand`는 백핸드), `serve`(서브 준비), `toss`, `strike`(서브 타구))은 그대로 두세요.
+1. `art/*.aseprite`를 Aseprite에서 고쳐 저장합니다. 태그 이름(`idle`, `run`, `swing`(포핸드), `backhand`, `win`, `lose`, `load`·`drive`(무릎을 굽혔다 펴는 드라이브, `-backhand`는 백핸드), `serve`(서브 준비), `toss`, `strike`(서브 타구), `load-smash`·`smash`(스매시))은 그대로 두세요.
 2. `python tools/export_sheets.py`로 `assets/`를 갱신합니다.
 3. 브라우저를 새로고침합니다.
 

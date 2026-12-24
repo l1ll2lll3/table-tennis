@@ -272,15 +272,32 @@ def player(name, c):
           off=((18, 67), (12, 75))),
         F(lean=-3, sway=-2, bob=5, feet=((28, 105), (66, 105)), elbow=(66, 69), hand=(69, 60), paddle=1.3,
           off=((22, 70), (27, 63))),
+        # Smash, after footage of high balls. load 43-44: side-on, the free hand points up at the ball
+        # and the racket goes far out to the side.
+        F(lean=4, bob=3, feet=((26, 105), (70, 105)), turn=0.5, elbow=(71, 66), hand=(80, 72), paddle=-0.2,
+          off=((34, 48), (30, 34))),
+        AIMED := F(lean=8, sway=3, bob=6, feet=((23, 105), (73, 105)), turn=0.8, elbow=(74, 71), hand=(86, 73),
+                   paddle=-0.1, off=((37, 46), (32, 29))),
+        # smash 45-49: aimed, step in with the left foot, contact high in front, fold over the left leg
+        AIMED,
+        F(lean=4, bob=1, feet=((25, 98), (72, 105)), turn=0.4, elbow=(75, 58), hand=(87, 50), paddle=0.8,
+          off=((31, 52), (26, 39))),
+        F(lean=-3, sway=-3, bob=-1, feet=((23, 105), (71, 102)), elbow=(67, 45), hand=(76, 35), paddle=0.9,
+          off=((23, 63), (30, 71))),
+        F(lean=-12, sway=-7, bob=5, feet=((22, 105), (73, 101)), turn=-0.6, elbow=(32, 51), hand=(19, 54),
+          paddle=2.7, across=True, off=((15, 70), (21, 79))),
+        F(lean=-13, sway=-8, bob=9, feet=((22, 105), (72, 102)), turn=-0.7, elbow=(28, 72), hand=(15, 77),
+          paddle=3.4, across=True, off=((15, 69), (9, 61))),
     ]
     durations = [160] * 4 + [80] * 4 + [50, 40, 80, 70, 60] * 2 + [180] * 2 + [500]
     durations += ([60, 200] + [50, 50, 90, 90, 70]) * 2 + [320] * 2 + [190, 190, 240] + [80, 120, 100]
+    durations += [60, 180] + [45, 40, 90, 110, 100]
     k = c["k"]
     save(name, round(120 * k), round(108 * k), ["racket arm (behind)", "body", "racket arm"], frames, durations,
          [("idle", 0, 3), ("run", 4, 7), ("swing", 8, 12), ("backhand", 13, 17),
           ("win", 18, 19), ("lose", 20, 20),
           ("load", 21, 22), ("drive", 23, 27), ("load-backhand", 28, 29), ("drive-backhand", 30, 34),
-          ("serve", 35, 36), ("toss", 37, 39), ("strike", 40, 42)])
+          ("serve", 35, 36), ("toss", 37, 39), ("strike", 40, 42), ("load-smash", 43, 44), ("smash", 45, 49)])
 
 
 def table():

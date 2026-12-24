@@ -41,7 +41,7 @@ const RUBBER_NOTES = {
   tacky: '회전이 강함 · 세게 쳐야 살고 상대 회전도 많이 탐',
   anti: '느리고 회전이 약함 · 상대 회전을 안 타고 뒤집어 보냄',
 };
-const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike'];
+const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike', 'smash'];
 const TIMINGS = { perfect: '정타! ', early: '빠름 · ', late: '늦음 · ', stretch: '뻗어서 · ' };
 const RUBBER_SWAP = 5; // in automatic mode both players change rubber after this many points
 // What the automatic match shows, ticked off as it happens: [name, test on a hit event].
@@ -360,7 +360,10 @@ class GameScene extends Phaser.Scene {
 
   handle(e) {
     if (e.type === 'swing') {
-      this.playStroke(e.side, 0);
+      // Drives and smashes are already wound up while the ball arrives: go straight to the push.
+      const ready = this.sprites[e.side].anims.getName().startsWith('load');
+      const { shot } = this.match.players[e.side];
+      this.playStroke(e.side, ready && (shot === 'drive' || shot === 'smash') ? 1 : 0);
     } else if (e.type === 'hit') {
       const smash = e.shot === 'smash';
       if (e.shot === 'serve') this.sprites[e.side].play('strike');
@@ -424,7 +427,7 @@ class GameScene extends Phaser.Scene {
     const stroke = this.stroke(side);
     // A drive has its own stroke: down on one knee, then up through the ball.
     const drive = stroke === 'backhand' ? 'drive-backhand' : 'drive';
-    const config = { key: shot === 'drive' ? drive : stroke, startFrame };
+    const config = { key: shot === 'drive' ? drive : shot === 'smash' && stroke === 'swing' ? 'smash' : stroke, startFrame };
     // A cut chops from high to low: the same stroke backwards.
     if (shot === 'cut') anims.playReverse(config);
     else anims.play(config);
@@ -439,7 +442,9 @@ class GameScene extends Phaser.Scene {
     // The ball is about to arrive: sink onto the knee on that side, ready to push off.
     const ahead = (ball.y - p.y) * dirOf(side);
     if (match.canReturn === side && ahead > 0 && ahead < 75 && Math.abs(ball.x - p.x) < 55) {
-      return this.stroke(side) === 'backhand' ? 'load-backhand' : 'load';
+      if (this.stroke(side) === 'backhand') return 'load-backhand';
+      const high = p.meet && p.meet.z - TABLE.z > TUNING.smashHeight + 2;
+      return high ? 'load-smash' : 'load';
     }
     return p.moving && !this.paused ? 'run' : 'idle';
   }

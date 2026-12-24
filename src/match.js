@@ -311,7 +311,9 @@ export class Match {
     const { stand } = TUNING.feet;
     // Forehand unless the backhand is clearly nearer. The choice stays once it is made.
     const across = (spot.x - p.x) * dir;
-    const hand = p.meet?.hand ?? (across > -8 ? 1 : -1);
+    // A high ball is worth running around the backhand for: it can be smashed.
+    const high = spot.z - TABLE.z > TUNING.smashHeight + 2;
+    const hand = p.meet?.hand ?? (across > (high ? -35 : -8) ? 1 : -1);
     p.meet = {
       ...spot,
       hand,
