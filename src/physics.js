@@ -92,6 +92,13 @@ export function aim(ball, x, y, time) {
   }
 }
 
+/** How high the ball will be when it reaches the net. */
+export function heightAtNet(ball) {
+  const b = { ...ball };
+  for (let n = 0; n < 720 && b.y * ball.y > 0; n += 1) fly(b);
+  return b.z;
+}
+
 /** Changes the upward speed so that the ball reaches the net at this height. */
 export function aimAtNet(ball, height) {
   for (let n = 0; n < 6; n += 1) {

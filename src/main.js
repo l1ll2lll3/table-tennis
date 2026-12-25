@@ -1,12 +1,13 @@
-import { Cpu, LEVELS, SHOWCASE } from './cpu.js';
+import { Cpu, LEVELS, RITUAL, SHOWCASE } from './cpu.js';
 import { Drill, Feeder, LESSONS } from './drill.js';
 import { Match, RUBBERS, TABLE, TUNING, dirOf } from './match.js';
 import { landing, overTable } from './physics.js';
 import { ROUND_NAMES, Tournament } from './tournament.js';
-import { VIEW, project } from './view.js';
+import { VIEW, floorDepth, project } from './view.js';
 
 const Phaser = window.Phaser;
-const ZOOM = 2; // the court is 480x270; drawing it at 2x keeps the text sharp
+const ZOOM = 3; // the court is 480x270; drawing it larger keeps the art and the text sharp
+const ART_SCALE = 2; // art pixels per court pixel, S in tools/make_art.py
 const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
 
 // Physical key codes, so the controls also work while the Korean input mode is on.
@@ -50,11 +51,17 @@ const RUBBER_NOTES = {
   tacky: '회전이 강함 · 세게 쳐야 살고 상대 회전도 많이 탐',
   anti: '느리고 회전이 약함 · 상대 회전을 안 타고 뒤집어 보냄',
 };
-const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike', 'smash', 'cut', 'cut-backhand'];
+const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike', 'smash', 'cut', 'cut-backhand', 'strike-cut', 'strike-pendulum', 'strike-reverse'];
 // Pictures within a stroke: pushing off after the wind-up, meeting the ball, and back in balance.
 const PUSH = 2;
 const CONTACT = 4;
 const RECOVERED = 9;
+// How far beside the middle of the body the racket meets the ball in the pictures, and how far the rules put it.
+// SERVING: how far the server is drawn from where the rules have it, so that the ball lies on the palm.
+const REACH = { forehand: 71, backhand: 51, rules: 22 };
+const SERVING = 10;
+// How far above the feet that is, in court pixels: [near, far]. high: for a smash.
+const HEIGHT = { level: [81, 44], high: [87, 48] };
 const TIMINGS = { perfect: '정타! ', early: '빠름 · ', late: '늦음 · ', stretch: '뻗어서 · ' };
 const RUBBER_SWAP = 5; // in automatic mode both players change rubber after this many points
 // What the automatic match shows, ticked off as it happens: [name, test on a hit event].
@@ -86,6 +93,8 @@ const MIXED_SERVES = { drive: '횡상회전', cut: '횡하회전' }; // topspin 
 const TRAILS = { top: 0xffa04d, back: 0x7df0ff, side: 0xd79bff, none: 0xfff7e0 };
 
 const serveName = (e) => `${e.long ? '긴' : '짧은'} ${(e.curve && MIXED_SERVES[e.kind]) || SERVES[e.kind]} 서브${[' ←', '', ' →'][e.curve + 1]}`;
+/** Which way of serving to draw. The pendulum swings in towards the body and bends the ball to the server's right. */
+const serveStroke = ({ kind, curve }, side) => (curve ? (curve === dirOf(side) ? '-pendulum' : '-reverse') : kind === 'cut' ? '-cut' : '');
 const shotName = (e) => {
   const arrow = [' ←', '', ' →'][(e.curve ?? 0) + 1];
   return (e.shot !== 'side' && e.curve ? '휘는 ' : '') + SHOTS[e.shot] + arrow;
@@ -107,8 +116,12 @@ function spinReason(reason, was) {
 // tones: [frequency, loudness, seconds until it has faded to a third]. tick: a tiny bit of noise at the start.
 const KNOCKS = {
   racket: { tones: [[2650, 1, 0.0055], [1320, 0.55, 0.008], [3900, 0.25, 0.003]], tick: 0.25 },
-  // A smash goes through the sponge to the wood: harder, with a body below the bright tone.
-  smash: { tones: [[2450, 1, 0.007], [1250, 0.8, 0.011], [620, 0.6, 0.014], [4300, 0.35, 0.003]], tick: 0.7 },
+  // A smash, after a recording of a smashing rally: a crack around 6 to 7 kHz, as if the ball would break,
+  // with some weight below it. crack: raw noise, its fade, and smaller cracks right after as [delay, level].
+  smash: {
+    tones: [[7300, 1, 0.0034], [5600, 1, 0.004], [2450, 0.3, 0.005], [1250, 0.18, 0.008], [380, 0.26, 0.016]],
+    tick: 0, crack: { level: 2, fade: 0.0024, after: [[0.0045, 0.6], [0.01, 0.35]] },
+  },
   table: { tones: [[1180, 1, 0.007], [2360, 0.3, 0.004], [790, 0.3, 0.009]], tick: 0.12 },
   net: { tones: [[310, 1, 0.014], [520, 0.5, 0.009]], tick: 0.1 },
 };
@@ -124,7 +137,7 @@ const TOUCHES = {
   side: { hit: 0.28, brush: 1.2, way: 'up' },
   cut: { hit: 0.14, brush: 1.1, way: 'down' },
   lob: { hit: 0.45, brush: 0.12, way: 'up' },
-  smash: { hit: 1.35, brush: 0, kind: 'smash' },
+  smash: { hit: 3.4, brush: 0, kind: 'smash' }, // well above everything else
 };
 const SERVE_TOUCHES = { // struck more gently than in a rally
   drive: { hit: 0.26, brush: 0.75, way: 'up' },
@@ -134,7 +147,7 @@ const SERVE_TOUCHES = { // struck more gently than in a rally
 };
 
 /** One knock as samples, peaking at 1. */
-function knockWave(rate, { tones, tick }) {
+function knockWave(rate, { tones, tick, crack }) {
   const wave = new Float32Array(Math.ceil(rate * KNOCK_LENGTH));
   let noise = 0;
   for (let i = 0; i < wave.length; i += 1) {
@@ -142,6 +155,11 @@ function knockWave(rate, { tones, tick }) {
     noise += (Math.random() * 2 - 1 - noise) * 0.5; // takes the sharpest hiss off
     let v = noise * tick * Math.exp(-t / 0.0012);
     for (const [freq, level, fade] of tones) v += level * Math.sin(2 * Math.PI * freq * t) * Math.exp(-t / fade);
+    if (crack) {
+      const burst = (from) => (t < from ? 0 : Math.exp(-(t - from) / crack.fade));
+      v += (Math.random() * 2 - 1) * crack.level
+        * crack.after.reduce((sum, [from, level]) => sum + level * burst(from), burst(0));
+    }
     // Starts and ends at silence, so there is no click of its own.
     wave[i] = v * Math.min(1, t / 0.0004) * Math.min(1, (wave.length - i) / (rate * 0.01));
   }
@@ -394,7 +412,7 @@ class GameScene extends Phaser.Scene {
     this.cupOpen = false; // its table is on screen
     this.names = NAMES;
     // What is drawn of each player: see follow() and pose().
-    this.views = [0, 1].map(() => ({ x: null, y: null, speed: 0, running: false, load: null }));
+    this.views = [0, 1].map(() => ({ x: null, y: null, speed: 0, running: false, load: null, shift: 0, depth: 0, hold: 0 }));
     this.rubbers = ['tension', 'tension'];
     this.cpus = [null, null];
     this.autoFeet = true; // alone and in practice: the player runs by itself
@@ -403,34 +421,34 @@ class GameScene extends Phaser.Scene {
 
     this.cameras.main.setZoom(ZOOM).centerOn(VIEW.width / 2, VIEW.height / 2);
     // Back to front: far player, table, net, near player. The ball moves between these layers.
-    this.add.image(0, 0, 'background').setOrigin(0).setDepth(0);
+    this.add.image(0, 0, 'background').setOrigin(0).setScale(1 / ART_SCALE).setDepth(0);
     this.floorShadows = this.add.graphics().setDepth(1);
-    this.add.image(0, 0, 'table').setOrigin(0).setDepth(3);
+    this.add.image(0, 0, 'table').setOrigin(0).setScale(1 / ART_SCALE).setDepth(3);
     this.tableMarks = this.add.graphics().setDepth(3.5);
-    this.add.image(0, 0, 'net').setOrigin(0).setDepth(4);
+    this.add.image(0, 0, 'net').setOrigin(0).setScale(1 / ART_SCALE).setDepth(4);
 
     this.sprites = [0, 1].map((side) => {
       const key = `player${side + 1}`;
-      const s = this.add.sprite(0, 0, key).setOrigin(0.5, 1).setFlipX(side === 1).setDepth(side ? 2 : 5);
+      const s = this.add.sprite(0, 0, key).setScale(1 / ART_SCALE).setOrigin(0.5, 1).setFlipX(side === 1).setDepth(side ? 2 : 5);
       this.anims.createFromAseprite(key, undefined, s);
       s.play({ key: 'idle', repeat: -1 });
       return s;
     });
     this.trail = this.add.graphics();
     this.trailPoints = [];
-    this.ball = this.add.sprite(0, 0, 'ball', '1');
+    this.ball = this.add.sprite(0, 0, 'ball', '1').setScale(1 / ART_SCALE);
     this.cue = this.add.graphics().setDepth(7);
     this.anims.createFromAseprite('spark');
 
-    this.scoreTexts = [0, 1].map((side) => this.label(side ? 274 : 206, 18, 24, COLORS[side]));
-    this.colon = this.label(240, 17, 18, '#ffffff').setText(':');
-    this.serveTexts = [0, 1].map((side) => this.label(side ? 322 : 158, 18, 10, '#ffe478').setText('● 서브'));
-    this.rubberTexts = [0, 1].map((side) => this.label(side ? 400 : 80, 18, 9, COLORS[side]));
+    this.scoreTexts = [0, 1].map((side) => this.label(side ? 274 : 206, 13, 22, COLORS[side]));
+    this.colon = this.label(240, 12, 17, '#ffffff').setText(':');
+    this.serveTexts = [0, 1].map((side) => this.label(side ? 322 : 158, 13, 10, '#ffe478').setText('● 서브'));
+    this.rubberTexts = [0, 1].map((side) => this.label(side ? 400 : 80, 13, 9, COLORS[side]));
     // Games won stand between the points, as on a real flip scoreboard.
-    this.gameTexts = [0, 1].map((side) => this.label(side ? 253 : 227, 18, 10, '#ffe478'));
-    this.stageText = this.label(80, 30, 7, '#c0cbdc');
-    this.message = this.label(240, 36, 14, '#ffffff');
-    this.hint = this.label(240, 49, 8, '#ffe478');
+    this.gameTexts = [0, 1].map((side) => this.label(side ? 253 : 227, 13, 10, '#ffe478'));
+    this.stageText = this.label(80, 25, 7, '#c0cbdc');
+    this.message = this.label(240, 30, 12, '#ffffff');
+    this.hint = this.label(240, 41, 7.5, '#ffe478');
     this.shotTexts = COLORS.map((color) => this.label(0, 0, 10, color).setAlpha(0).setDepth(8));
     this.featureTexts = FEATURES.map((list, side) => list.map(([name], n) => (
       this.label(side ? 446 : 32, 92 + n * 9, 6.5, '#ffffff').setText(name))));
@@ -491,7 +509,7 @@ class GameScene extends Phaser.Scene {
       rows.forEach(([key, name], n) => {
         const row = plan?.rows[n];
         const lit = Boolean(row) && isLit(row);
-        key.setText(row ? row[1] : '').setColor(lit ? '#1a1c2c' : '#ffffff').setStroke('#1a1c2c', lit ? 0 : 5);
+        key.setText(row ? row[1] : '').setColor(lit ? '#1a1c2c' : '#ffffff').setStroke('#1a1c2c', lit ? 0 : 2.5 * ZOOM);
         name.setText(row ? row[2] : '').setColor(lit ? '#ffe478' : '#ffffff');
         if (row) this.guideBack.fillStyle(lit ? 0xffe478 : 0x3a4466, 1).fillRect(x, GUIDE_TOP + n * GUIDE_STEP - 4.5, 26, 9);
       });
@@ -501,7 +519,7 @@ class GameScene extends Phaser.Scene {
   label(x, y, size, color) {
     return this.add.text(x, y, '', {
       fontFamily: FONT, fontSize: `${size * ZOOM}px`, fontStyle: 'bold', color,
-      stroke: '#1a1c2c', strokeThickness: size > 12 ? 8 : 5, align: 'center',
+      stroke: '#1a1c2c', strokeThickness: (size > 12 ? 4 : 2.5) * ZOOM, align: 'center',
     }).setOrigin(0.5).setScale(1 / ZOOM).setDepth(10);
   }
 
@@ -768,17 +786,18 @@ class GameScene extends Phaser.Scene {
       this.playStroke(e.side, ready && ['drive', 'side', 'smash'].includes(shot) ? PUSH : 0);
     } else if (e.type === 'hit') {
       const smash = e.shot === 'smash';
-      if (e.shot === 'serve') this.sprites[e.side].play('strike');
+      if (e.shot === 'serve') this.sprites[e.side].play(`strike${serveStroke(e, e.side)}`);
       else this.playStroke(e.side, CONTACT);
       const clean = e.timing === 'perfect';
       const poor = e.timing === 'early' || e.timing === 'late' || e.timing === 'stretch';
       this.touch(e, clean, poor);
-      if (clean) this.freeze = smash ? 0.07 : 0.035; // the picture holds for a moment on a clean hit
+      if (clean) this.freeze = smash ? 0.09 : 0.035; // the picture holds for a moment on a clean hit
       this.tick({ ...e, rubber: this.match.rubbers[e.side] });
       const at = project(e.x, e.y, e.z);
-      const spark = this.add.sprite(at.x, at.y, 'spark').setDepth(e.side ? 2.5 : 6).setScale(clean ? 1.5 : 1).play('burst');
+      const spark = this.add.sprite(at.x, at.y, 'spark').setDepth(e.side ? 2.5 : 6).setScale((clean ? 1.5 : 1) / ART_SCALE).play('burst');
       spark.once('animationcomplete', () => spark.destroy());
-      if (smash) this.cameras.main.shake(90, 0.004);
+      if (smash) this.cameras.main.shake(clean ? 170 : 110, clean ? 0.008 : 0.005);
+      this.smashing = smash; // the ball burns its way across until the next stroke
       this.message.setText('');
       this.showShot(e, at);
     } else if (e.type === 'bounce') {
@@ -829,7 +848,7 @@ class GameScene extends Phaser.Scene {
     const text = this.shotTexts[e.side];
     this.tweens.killTweensOf(text);
     const name = e.shot === 'serve' ? serveName(e) : shotName(e);
-    text.setText(e.shot === 'smash' || e.shot === 'serve' ? (TIMINGS[e.timing] ?? '') + name : (TIMINGS[e.timing] ?? '') + strength(e.power) + name).setPosition(at.x + (e.side ? 60 : 0), at.y - (e.side ? 0 : 14)).setAlpha(1);
+    text.setText(e.shot === 'smash' || e.shot === 'serve' ? (TIMINGS[e.timing] ?? '') + name : (TIMINGS[e.timing] ?? '') + strength(e.power) + name).setPosition(e.side ? this.sprites[1].x + 62 : at.x, at.y - (e.side ? 0 : 14)).setAlpha(1);
     this.tweens.add({ targets: text, y: text.y - 12, alpha: 0, delay: 350, duration: 350 });
   }
 
@@ -851,12 +870,59 @@ class GameScene extends Phaser.Scene {
     anims.play({ key, startFrame });
   }
 
+  /** While a computer player bounces the ball before its serve: where the ball is, otherwise null. */
+  dribble(side) {
+    const serving = this.match.phase === 'serve' && side === this.match.server ? this.cpus[side]?.serving : null;
+    if (!serving || serving.time >= serving.thinking) return null;
+    const dir = dirOf(side);
+    const beat = serving.time / RITUAL.beat;
+    const fall = 1 - Math.abs(2 * (beat % 1) - 1); // 0 in the hand, 1 on the table
+    return {
+      x: (this.views[side].x ?? 0) - dir * (side ? 40 : 45), y: -dir * 118, z: TABLE.z + TUNING.ballRadius + 11 * (1 - fall * fall), taps: Math.floor(beat + 0.5),
+    };
+  }
+
+  /** The ball as it is drawn: the rules know nothing of the bouncing before a serve. */
+  shownBall() {
+    const { match } = this;
+    const bouncing = this.dribble(match.server);
+    if (bouncing) {
+      if (bouncing.taps > (this.taps ?? 0) && !this.paused) this.knock('table', 0.3);
+      this.taps = bouncing.taps;
+      this.caught = { ...bouncing, at: 0 };
+      return { ...match.ball, ...bouncing };
+    }
+    this.taps = 0;
+    const serving = match.phase === 'serve' ? this.cpus[match.server]?.serving : null;
+    // Caught, and on its way to the open palm.
+    const back = serving ? 1 - (serving.time - serving.thinking) / 0.25 : 0;
+    if (back <= 0 || !this.caught) return match.ball;
+    const to = (key) => match.ball[key] + (this.caught[key] - match.ball[key]) * back * back;
+    return { ...match.ball, x: to('x'), y: to('y'), z: to('z') };
+  }
+
+  /** What the server has in mind, for those watching. */
+  ideaLine() {
+    const { match } = this;
+    const idea = this.auto ? this.cpus[match.server]?.idea : null;
+    if (!idea) return '';
+    const attack = `${idea.aim < 0 ? '왼쪽' : '오른쪽'}으로 ${SHOTS[idea.shot].replace('!', '')}`;
+    const name = this.names[match.server];
+    if (idea.state === 'kept') return `${name}: 구상대로 ${attack}!`;
+    if (idea.state === 'changed') return `${name}: 공이 낮아 스매시 대신 다른 공격`;
+    return `${name}의 구상: ${serveName(idea.serve)}, 이어서 ${attack}`;
+  }
+
   /** What a player does between strokes. */
   pose(p, side) {
     const { match } = this;
     const { ball } = match;
-    if (match.phase === 'serve' && side === match.server) return 'serve';
-    if (match.phase === 'toss' && side === match.server) return 'toss';
+    if (match.phase === 'serve' && side === match.server) return this.dribble(side) ? 'dribble' : 'serve';
+    if (match.phase === 'toss' && side === match.server) {
+      const { shot, x, curve = 0 } = match.toss.input;
+      const bend = shot === 'lob' ? Math.sign(x) || dirOf(side) : match.auto && (shot === 'drive' || shot === 'cut') ? curve : 0;
+      return `toss${serveStroke({ kind: shot, curve: bend }, side)}`;
+    }
     // The ball is about to arrive: sink onto the knee on that side, ready to push off.
     const ahead = (ball.y - p.y) * dirOf(side);
     const view = this.views[side];
@@ -877,6 +943,27 @@ class GameScene extends Phaser.Scene {
     return view.running && !this.paused ? 'run' : 'idle';
   }
 
+  /** How far from its place in the rules a player is drawn, [sideways, in depth], so that the racket reaches the ball. */
+  reachFor(p, side) {
+    const { match } = this;
+    const dir = dirOf(side);
+    if ((match.phase === 'serve' || match.phase === 'toss') && match.server === side) {
+      return this.dribble(side) ? null : [-dir * SERVING, 0];
+    }
+    if (match.phase !== 'rally' || match.lastHitter === side) return null;
+    const more = (hand) => -hand * dir * ((hand > 0 ? REACH.forehand : REACH.backhand) - REACH.rules);
+    if (p.meet) {
+      if (match.clock < p.meet.from) return null;
+      const high = p.meet.hand > 0 && p.meet.z - TABLE.z > TUNING.smashHeight + 2;
+      const feet = project(p.meet.x, p.meet.y, p.meet.z).y + HEIGHT[high ? 'high' : 'level'][side];
+      return [more(p.meet.hand), Math.max(-28, Math.min(28, floorDepth(feet) - p.meet.standY))];
+    }
+    if (match.auto || match.canReturn !== side) return null;
+    const hand = this.stroke(side) === 'backhand' ? -1 : 1;
+    const gap = match.ball.x - p.x - hand * dir * (hand > 0 ? REACH.forehand : REACH.backhand);
+    return [Math.max(-55, Math.min(55, gap)), 0];
+  }
+
   /**
    * Where to draw a player. In the rules feet start and stop at once; here they speed up and slow down,
    * and tiny corrections do not count as running.
@@ -885,9 +972,17 @@ class GameScene extends Phaser.Scene {
     const view = this.views[side];
     if (this.paused) return view;
     const dt = Math.min(delta, 100) / 1000;
-    if (view.x === null || Math.hypot(p.x - view.x, p.y - view.y) > 60) Object.assign(view, { x: p.x, y: p.y, speed: 0 });
+    if (view.x === null || Math.hypot(p.x + view.shift - view.x, p.y + view.depth - view.y) > 90) Object.assign(view, { x: p.x + view.shift, y: p.y + view.depth, speed: 0 });
+    // After a stroke the player first finishes the swing, then steps back.
+    const wanted = this.reachFor(p, side);
+    view.hold = wanted ? 0.22 : view.hold - dt;
+    if (wanted || view.hold <= 0) {
+      const ease = 1 - Math.exp(-dt / (wanted ? 0.09 : 0.2));
+      view.shift += ((wanted?.[0] ?? 0) - view.shift) * ease;
+      view.depth += ((wanted?.[1] ?? 0) - view.depth) * ease;
+    }
     const share = 1 - Math.exp(-dt / 0.045);
-    const [dx, dy] = [(p.x - view.x) * share, (p.y - view.y) * share];
+    const [dx, dy] = [(p.x + view.shift - view.x) * share, (p.y + view.depth - view.y) * share];
     view.x += dx;
     view.y += dy;
     if (dt > 0) view.speed += (Math.hypot(dx, dy) / dt - view.speed) * (1 - Math.exp(-dt / 0.05));
@@ -897,7 +992,7 @@ class GameScene extends Phaser.Scene {
 
   draw(delta = 0) {
     const { match } = this;
-    const { ball } = match;
+    const ball = this.shownBall();
     const finished = match.phase === 'point' || match.phase === 'over';
 
     this.colon.setVisible(this.started);
@@ -907,10 +1002,10 @@ class GameScene extends Phaser.Scene {
       const s = this.sprites[side];
       const view = this.follow(p, side, delta);
       const feet = project(view.x, view.y, 0);
-      s.setPosition(Math.round(feet.x), Math.round(feet.y));
-      this.floorShadows.fillEllipse(s.x, s.y, 26 * feet.scale, 5 * feet.scale);
+      s.setPosition(feet.x, feet.y);
+      this.floorShadows.fillEllipse(s.x, s.y - 2 * feet.scale, 78 * feet.scale, 13 * feet.scale);
       const swinging = s.anims.isPlaying && STROKES.includes(s.anims.getName())
-        && !(view.running && s.anims.getName() !== 'strike' && s.anims.currentFrame.index > RECOVERED);
+        && !(view.running && !s.anims.getName().startsWith('strike') && s.anims.currentFrame.index > RECOVERED);
       if (match.phase === 'over') this.loop(s, side === match.winner ? 'win' : 'lose');
       else if (!swinging) this.loop(s, this.pose(p, side));
       this.scoreTexts[side].setText(String(match.scores[side])).setVisible(this.started);
@@ -933,6 +1028,7 @@ class GameScene extends Phaser.Scene {
       this.hint.setText(`${match.bestOf > 1 ? `${this.bestOfLine()} · ` : ''}${then}${this.stage ? '' : ' · Esc 메뉴'}`);
     } else if (this.started && match.phase === 'point') this.hint.setText(this.lastPoint ?? '');
     else if (this.drill) this.hint.setText(`${match.lesson.name}: ${match.auto ? match.lesson.tip.replace(/^(앞으로 나가|뒤에서) /, '') : match.lesson.tip} · 1~9 공 선택, 0 섞어서`);
+    else if (this.started && this.ideaLine() && match.rally <= 2) this.hint.setText(this.ideaLine());
     else if (this.started && match.phase === 'serve') {
       const keys = this.cpus[match.server] ? '컴퓨터'
         : match.auto ? '↑ 탑스핀 · ↓ 커트 · ← → 횡회전 · Space 무회전 · C 누른 채 길게' : match.server
@@ -966,8 +1062,8 @@ class GameScene extends Phaser.Scene {
     const { x, y } = charge.way;
     const color = y > 0 ? TRAILS.top : y < 0 ? TRAILS.back : TRAILS.side;
     const height = 46;
-    const left = s.x - 62;
-    const top = s.y - 70;
+    const left = s.x - 66;
+    const top = s.y - 92;
     this.cue.fillStyle(0x1a1c2c, 0.8).fillRect(left - 1, top - 1, 8, height + 2);
     const fill = Math.max(2, height * charge.level(match));
     this.cue.fillStyle(color, 1).fillRect(left, top + height - fill, 6, fill);
@@ -979,7 +1075,7 @@ class GameScene extends Phaser.Scene {
     const at = project(ball.x, ball.y, ball.z);
     const behindTable = ball.y > TABLE.y;
     const depth = behindTable ? 2.6 : ball.y > 0 ? 3.8 : 6;
-    this.ball.setPosition(Math.round(at.x), Math.round(at.y)).setDepth(depth)
+    this.ball.setPosition(at.x, at.y).setDepth(depth)
       .setFrame(String(ball.y > 40 ? 0 : ball.y > -80 ? 1 : 2)).setVisible(match.phase !== 'over');
 
     // The shadow shows where the ball is over the table or floor.
@@ -987,7 +1083,7 @@ class GameScene extends Phaser.Scene {
     if (match.phase !== 'over') {
       const under = project(ball.x, ball.y, onTable ? TABLE.z : 0);
       const layer = onTable ? this.tableMarks : this.floorShadows;
-      layer.fillStyle(0x1a1c2c, 0.5).fillEllipse(under.x, under.y, 6 * under.scale, 3 * under.scale);
+      layer.fillStyle(0x1a1c2c, 0.5).fillEllipse(under.x, under.y, 8 * under.scale, 4 * under.scale);
     }
 
     this.trail.clear().setDepth(depth - 0.1);
@@ -997,7 +1093,7 @@ class GameScene extends Phaser.Scene {
     }
     if (!this.paused) this.trailPoints.push({ x: at.x, y: at.y, n: (this.trailPoints.at(-1)?.n ?? 0) + 1 });
     // Sidespin leaves a long trail, so the curve can be seen.
-    while (this.trailPoints.length > (ball.side ? 45 : 9)) this.trailPoints.shift();
+    while (this.trailPoints.length > (ball.side ? 45 : this.smashing ? 14 : 9)) this.trailPoints.shift();
     // The trail's color tells the kind of spin, its thickness how much.
     const amount = Math.max(Math.abs(ball.top), Math.abs(ball.side));
     // Sidespin mixed with topspin or cut shows both colors in turn.
@@ -1005,6 +1101,10 @@ class GameScene extends Phaser.Scene {
     const other = ball.side && plain === TRAILS.none ? TRAILS.side : plain;
     this.trailPoints.forEach((p, n) => {
       const i = (n * 9) / this.trailPoints.length;
+      if (this.smashing) {
+        this.trail.fillStyle(i > 5 ? 0xffffff : 0xff7a3d, 0.1 * i).fillCircle(p.x, p.y, 0.8 + i * 0.42);
+        return;
+      }
       this.trail.fillStyle(ball.side && p.n % 8 < 4 ? TRAILS.side : other, i * (0.04 + 0.07 * amount)).fillCircle(p.x, p.y, 0.8 + i * (0.12 + 0.2 * amount));
     });
 
@@ -1014,14 +1114,14 @@ class GameScene extends Phaser.Scene {
       if (spot && overTable(spot)) {
         const land = project(spot.x, spot.y, TABLE.z);
         this.tableMarks.lineStyle(1, 0xffe478, 0.8)
-          .strokeEllipse(land.x, land.y, 14 * land.scale, 7 * land.scale);
+          .strokeEllipse(land.x, land.y, 20 * land.scale, 10 * land.scale);
       }
     }
   }
 
   loop(sprite, key) {
     // These run once and hold the last picture.
-    if (key === 'toss' || key.startsWith('load')) {
+    if (key.startsWith('toss') || key.startsWith('load')) {
       if (sprite.anims.getName() !== key) sprite.play(key);
       return;
     }
@@ -1046,10 +1146,11 @@ class GameScene extends Phaser.Scene {
   /** The racket meets the ball: a knock and a rub, mixed by the stroke, its spin and the rubber. */
   touch(e, clean, poor) {
     const { hit, brush, way, kind = 'racket' } = e.shot === 'serve' ? SERVE_TOUCHES[e.kind] : TOUCHES[e.shot];
-    const force = 0.6 + 0.5 * e.power;
+    // Every other stroke stays well below a smash.
+    const force = (0.6 + 0.5 * e.power) * (e.shot === 'smash' ? 1 : 0.75);
     // A grippy rubber rubs more. Off the sweet spot the ball is not caught, only bumped.
     const grip = Math.min(1.2, RUBBERS[this.match.rubbers[e.side]].spin) * (poor ? 0.45 : 1);
-    this.knock(kind, hit * force * (clean ? 1.15 : poor ? 0.9 : 1), kind === 'smash' ? 1 : poor ? 0.05 : clean ? 0.8 : 0.4);
+    this.knock(kind, hit * force * (clean ? 1.15 : poor ? 0.9 : 1), kind === 'smash' ? 1.6 : poor ? 0.05 : clean ? 0.8 : 0.4);
     if (brush) this.knock(way, brush * force * grip, clean ? 1 : 0.6);
   }
 
@@ -1063,7 +1164,7 @@ window.game = new Phaser.Game({
   parent: 'game',
   width: VIEW.width * ZOOM,
   height: VIEW.height * ZOOM,
-  pixelArt: true,
+  antialias: true,
   backgroundColor: '#1a1c2c',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   scene: GameScene,

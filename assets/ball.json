@@ -3,66 +3,66 @@
   {
    "filename": "0",
    "frame": {
-    "x": 0,
+    "x": 12,
     "y": 0,
     "w": 10,
     "h": 10
    },
    "rotated": false,
-   "trimmed": false,
+   "trimmed": true,
    "spriteSourceSize": {
-    "x": 0,
-    "y": 0,
+    "x": 5,
+    "y": 5,
     "w": 10,
     "h": 10
    },
    "sourceSize": {
-    "w": 10,
-    "h": 10
+    "w": 20,
+    "h": 20
    },
    "duration": 100
   },
   {
    "filename": "1",
    "frame": {
-    "x": 10,
+    "x": 22,
     "y": 0,
     "w": 10,
     "h": 10
    },
    "rotated": false,
-   "trimmed": false,
+   "trimmed": true,
    "spriteSourceSize": {
-    "x": 0,
-    "y": 0,
+    "x": 5,
+    "y": 5,
     "w": 10,
     "h": 10
    },
    "sourceSize": {
-    "w": 10,
-    "h": 10
+    "w": 20,
+    "h": 20
    },
    "duration": 100
   },
   {
    "filename": "2",
    "frame": {
-    "x": 20,
-    "y": 0,
-    "w": 10,
-    "h": 10
-   },
-   "rotated": false,
-   "trimmed": false,
-   "spriteSourceSize": {
     "x": 0,
     "y": 0,
-    "w": 10,
-    "h": 10
+    "w": 12,
+    "h": 12
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 4,
+    "y": 4,
+    "w": 12,
+    "h": 12
    },
    "sourceSize": {
-    "w": 10,
-    "h": 10
+    "w": 20,
+    "h": 20
    },
    "duration": 100
   }
@@ -71,8 +71,8 @@
   "image": "ball.png",
   "format": "RGBA8888",
   "size": {
-   "w": 30,
-   "h": 10
+   "w": 32,
+   "h": 12
   },
   "scale": "1",
   "frameTags": []

@@ -12,13 +12,22 @@ export const LEVELS = {
   // tempo: how fast the match runs.
   // bend: how often it plays a sidespin stroke, or mixes sidespin into a drive, cut or serve.
   // corner: how often it aims away from the opponent instead of down the middle.
-  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1 },
-  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3 },
-  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45 },
+  // plan: how often it serves with the next attack already in mind.
+  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1, plan: 0.2 },
+  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3, plan: 0.55 },
+  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45, plan: 0.9 },
 };
 
 // For watching two computers play: few mistakes, and every kind of shot gets its turn.
-export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, bend: 0.25, slip: 0.01, tempo: 1.3, variety: true };
+export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, bend: 0.25, slip: 0.01, tempo: 1.3, plan: 1, variety: true };
+
+// Before a serve: bounce the ball a few times while thinking, then crouch and hold still. In seconds.
+// beat: one bounce. bounces, still: least and most. weigh: extra stillness when the next point may end the game.
+export const RITUAL = { beat: 0.46, bounces: [2, 4], still: [0.9, 1.4], weigh: 0.5 };
+
+// The attack a serve is meant to set up. A cut comes back low and spinning: lift it with a drive. Sidespin and
+// no spin tend to come back high: smash those.
+const FOLLOWS = { cut: ['drive', 'drive', 'smash'], drive: ['drive', 'smash'], lob: ['smash', 'drive', 'side'], smash: ['smash', 'drive'] };
 
 export class Cpu {
   constructor(side, level, random = Math.random, used = {}) {
@@ -27,7 +36,8 @@ export class Cpu {
     this.level = level;
     this.random = random;
     this.plan = null; // for the incoming shot
-    this.serveWait = null;
+    this.serving = null; // while getting ready to serve: { time, bounces, end, input }
+    this.idea = null; // the serve and the attack it should set up: { serve, shot, aim, state }
     this.used = used; // for variety; two players can share it
   }
 
@@ -37,12 +47,14 @@ export class Cpu {
     const me = match.players[this.side];
 
     if (match.phase === 'serve' && match.server === this.side) {
-      if (this.serveWait === null) this.serveWait = 0.7 + this.random() * 0.6;
-      this.serveWait -= dt;
-      if (this.serveWait > 0) return idle;
-      this.serveWait = null;
-      return this.pickServe(match);
+      this.serving ??= this.prepareServe(match);
+      this.serving.time += dt;
+      if (this.serving.time < this.serving.end) return idle;
+      const { input } = this.serving;
+      this.serving = null;
+      return input;
     }
+    if (match.phase === 'serve') this.idea = null; // the other side's turn
     if (match.auto) return this.thinkTiming(match);
     if (match.phase !== 'rally' || match.lastHitter === this.side) {
       this.plan = null;
@@ -88,6 +100,33 @@ export class Cpu {
     return this.play(match);
   }
 
+  /** Decides on the serve and what should follow it before the ball leaves the hand. */
+  prepareServe(match) {
+    const between = ([least, most]) => least + this.random() * (most - least);
+    const input = this.pickServe(match);
+    this.idea = null;
+    if (match.auto && this.random() < this.level.plan) {
+      const shot = this.pickAny(FOLLOWS[input.shot]);
+      // Serve to one side, attack to the other.
+      const drawn = input.shot === 'lob' || input.curve ? Math.sign(input.curve || input.x) : Math.sign(input.x);
+      const aim = -drawn || this.pickAny([-1, 1]);
+      this.idea = { serve: { kind: input.shot, curve: Math.sign(input.shot === 'lob' ? input.x : input.curve), long: input.y * this.dir > 0 }, shot, aim, state: 'planned' };
+    }
+    const bounces = Math.round(between(RITUAL.bounces));
+    const heavy = match.scores.some((n) => n >= TUNING.winScore - 1);
+    const thinking = bounces * RITUAL.beat;
+    return { time: 0, bounces, thinking, end: thinking + between(RITUAL.still) + (heavy ? RITUAL.weigh : 0), input };
+  }
+
+  /** The return of the own serve: does it allow the attack that was planned? */
+  followIdea(match, top) {
+    const { idea } = this;
+    if (!idea || idea.state !== 'planned' || match.rally !== 1) return null;
+    const fits = idea.shot !== 'smash' || this.canSmash(match.ball, top);
+    idea.state = fits ? 'kept' : 'changed';
+    return fits ? idea : null;
+  }
+
   pickServe(match) {
     const either = () => (this.random() < 0.5 ? -1 : 1);
     const power = 0.25 + 0.7 * Math.min(1, this.level.spin + this.random() * 0.4);
@@ -111,15 +150,17 @@ export class Cpu {
     const b = match.ball;
     const seen = { top: this.misjudge(b.top, b.odd), side: this.misjudge(b.side, b.odd) };
     const rubber = match.rubbers[this.side];
-    const shot = this.pickShot(b, seen.top);
+    const idea = this.followIdea(match, seen.top);
+    if (idea && this.level.variety) this.used[idea.shot] = (this.used[idea.shot] ?? 0) + 1;
+    const shot = idea ? idea.shot : this.pickShot(b, seen.top);
     let power = this.pickPower(shot, seen.top);
-    if (this.level.variety && this.random() < 0.35) {
+    if (this.level.variety && !idea && this.random() < 0.35) {
       // Now and then a soft touch, where the spin allows it.
       const { pop, dip } = contact(shot, 0.3, seen, rubber);
       if (pop === 0 && dip === 0) power = 0.3;
     }
     const { shift } = contact(shot, power, seen, rubber);
-    const aim = Math.abs(shift) > 25 ? 0 : this.pickSide(match);
+    const aim = Math.abs(shift) > 25 ? 0 : idea ? idea.aim : this.pickSide(match);
     const x = Math.min(1, Math.max(-1, aim - shift / TUNING.steer));
     this.plan.steer = {
       x,
@@ -172,11 +213,19 @@ export class Cpu {
     return opponent > 0 ? -1 : 1;
   }
 
-  pickShot(b, top) {
-    // Height when the racket connects, not now.
+  /** How far above the table the ball is when the racket connects, not now. */
+  heightOf(b) {
     const t = 0.03;
-    const height = b.z + b.vz * t - 0.5 * PHYSICS.gravity * t * t - TABLE.z;
-    const canSmash = height > TUNING.smashHeight + 1 && top > -0.4;
+    return b.z + b.vz * t - 0.5 * PHYSICS.gravity * t * t - TABLE.z;
+  }
+
+  canSmash(b, top) {
+    return this.heightOf(b) > TUNING.smashHeight + 1 && top > -0.4;
+  }
+
+  pickShot(b, top) {
+    const height = this.heightOf(b);
+    const canSmash = this.canSmash(b, top);
     const canCut = top < 0.65; // slicing under heavy topspin sends it up
     if (this.level.variety) {
       const shots = ['drive', 'lob', ...(this.bends ? ['side'] : []), ...(canCut ? ['cut'] : []), ...(canSmash ? ['smash'] : [])];

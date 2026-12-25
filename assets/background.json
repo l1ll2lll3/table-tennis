@@ -5,20 +5,20 @@
    "frame": {
     "x": 0,
     "y": 0,
-    "w": 480,
-    "h": 270
+    "w": 960,
+    "h": 540
    },
    "rotated": false,
    "trimmed": false,
    "spriteSourceSize": {
     "x": 0,
     "y": 0,
-    "w": 480,
-    "h": 270
+    "w": 960,
+    "h": 540
    },
    "sourceSize": {
-    "w": 480,
-    "h": 270
+    "w": 960,
+    "h": 540
    },
    "duration": 100
   }
@@ -27,8 +27,8 @@
   "image": "background.png",
   "format": "RGBA8888",
   "size": {
-   "w": 480,
-   "h": 270
+   "w": 960,
+   "h": 540
   },
   "scale": "1",
   "frameTags": []

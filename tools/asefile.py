@@ -17,14 +17,17 @@ def _chunk(kind, data):
 
 def write_ase(path, w, h, layers, frames, durations, tags):
     """frames[f][l] is a w*h*4 RGBA bytearray; tags are (name, first, last)."""
-    colors = []
+    # The palette is only a convenience in Aseprite: the first 255 colors will do.
+    colors = set()
     for frame in frames:
         for px in frame:
             for i in range(0, len(px), 4):
-                if px[i + 3]:
-                    c = bytes(px[i:i + 4])
-                    if c not in colors:
-                        colors.append(c)
+                if px[i + 3] == 255:
+                    colors.add(bytes(px[i:i + 4]))
+            if len(colors) > 255:
+                break
+        if len(colors) > 255:
+            break
     colors = [b"\0\0\0\0"] + sorted(colors)[:255]
 
     body = b""
@@ -118,12 +121,20 @@ def read_ase(path):
             x, y, cw, ch, opacity, _, raw = cels[f, l]
             alpha = opacity * layers[l][1] / 65025
             for cy in range(max(0, -y), min(ch, h - y)):
+                if not any(raw[cy * cw * 4:(cy + 1) * cw * 4]):
+                    continue  # nothing drawn in this row
                 for cx in range(max(0, -x), min(cw, w - x)):
                     s = (cy * cw + cx) * 4
+                    if not raw[s + 3]:
+                        continue
                     sa = raw[s + 3] * alpha / 255
                     if sa <= 0:
                         continue
                     t = ((y + cy) * w + x + cx) * 4
+                    if sa == 1 or not img[t + 3]:
+                        img[t:t + 3] = raw[s:s + 3]
+                        img[t + 3] = round(sa * 255)
+                        continue
                     da = img[t + 3] / 255
                     oa = sa + da * (1 - sa)
                     for k in range(3):

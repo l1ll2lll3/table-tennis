@@ -5,20 +5,20 @@
    "frame": {
     "x": 0,
     "y": 0,
-    "w": 480,
-    "h": 270
+    "w": 246,
+    "h": 247
    },
    "rotated": false,
-   "trimmed": false,
+   "trimmed": true,
    "spriteSourceSize": {
-    "x": 0,
-    "y": 0,
-    "w": 480,
-    "h": 270
+    "x": 357,
+    "y": 168,
+    "w": 246,
+    "h": 247
    },
    "sourceSize": {
-    "w": 480,
-    "h": 270
+    "w": 960,
+    "h": 540
    },
    "duration": 100
   }
@@ -27,8 +27,8 @@
   "image": "table.png",
   "format": "RGBA8888",
   "size": {
-   "w": 480,
-   "h": 270
+   "w": 246,
+   "h": 247
   },
   "scale": "1",
   "frameTags": []

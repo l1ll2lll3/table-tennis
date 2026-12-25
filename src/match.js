@@ -3,7 +3,7 @@
 // Side 0 is the near player, side 1 the far one. The net is at y = 0. Time is in seconds.
 
 import {
-  CONTACT, PHYSICS, STEP, TABLE, aim, aimAtNet, aimServe, bounce, fly, overTable, setSpinVector,
+  CONTACT, PHYSICS, STEP, TABLE, aim, aimAtNet, aimServe, heightAtNet, bounce, fly, overTable, setSpinVector,
 } from './physics.js';
 
 export { TABLE };
@@ -43,7 +43,7 @@ export const TUNING = {
   shots: {
     lob: { time: 1.02, depth: 0.76 },
     drive: { time: 0.62, depth: 0.72 },
-    smash: { time: 0.44, depth: 0.78 },
+    smash: { time: 0.32, depth: 0.8 }, // by far the fastest; a low one takes longer, see strike()
     cut: { time: 0.8, depth: 0.64 },
     side: { time: 0.76, depth: 0.7 },
   },
@@ -478,8 +478,14 @@ export class Match {
       // Too early pulls the ball across the body, too late pushes it out to the racket side.
       + (q ? Math.sign(timed.error) * q.pull * hand * dir : 0);
     const targetY = dir * depth * TABLE.y;
-    b.pace = Math.abs(targetY - b.y) / time;
     aim(b, targetX, targetY, time);
+    let flight = time;
+    // As flat and fast as the net allows.
+    while (p.shot === 'smash' && !tooLow && flight < 0.6 && heightAtNet(b) < TABLE.netTop + 4) {
+      flight *= 1.06;
+      aim(b, targetX, targetY, flight);
+    }
+    b.pace = Math.abs(targetY - b.y) / flight;
     if (was.dip > 0) b.vz -= (Math.min(misread.dipMost, was.dip * misread.dip) * b.vy) / -b.y;
     if (tooLow) aimAtNet(b, TABLE.z + 5);
     p.hasHit = true;
