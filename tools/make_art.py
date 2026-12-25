@@ -60,11 +60,12 @@ def along(a, b, t):
 
 def player_frame(c, bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), hand=(72, 58),
                  paddle=1.1, off=((26, 67), (30, 60)), mood="normal", across=False,
-                 sway=0, turn=0, reach_front=False, palm=False, behind=False):
+                 sway=0, turn=0, reach_front=False, palm=False, behind=False, fold=0, arm_only=False):
     """sway: hips to the side. turn: chest turned to the racket side (1) or away from it (-1).
     off: elbow and hand of the free arm. reach_front: that arm is in front of the chest.
     across: the racket arm is in front of the chest. behind: it is behind the back.
-    palm: the free hand is held flat, for the ball."""
+    palm: the free hand is held flat, for the ball. fold: how far the chest comes down when leaning over the table.
+    arm_only: just the racket arm, to lay over the table."""
     k = c["k"] * S
     w, h = round(120 * k), round(116 * k)
     body, arm = Canvas(w, h), Canvas(w, h)
@@ -78,7 +79,7 @@ def player_frame(c, bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), 
         cv.shape(caps, color, **{"line": line, **more})
 
     elbow, hand, off = up(elbow), up(hand), (up(off[0]), up(off[1]))
-    hip, sh = (48 + lean * 0.4 + sway, 76 - LIFT + bob), (48 + lean, 53 - LIFT + bob)
+    hip, sh = (48 + lean * 0.4 + sway, 76 - LIFT + bob), (48 + lean, 53 - LIFT + bob + fold)
     # Turning the chest brings one shoulder forward and the other one back.
     free = (sh[0] - 9.5 + 15 * max(0, turn), sh[1] + 1.5)
     racket = (sh[0] + 9.5 - 7.5 * abs(turn), sh[1] + 1.5)
@@ -183,6 +184,8 @@ def player_frame(c, bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), 
     # Seen from behind, an arm in front of the chest is hidden by the body. Seen from the front,
     # an arm behind the back is.
     empty = Canvas(w, h).px
+    if arm_only:
+        return [empty, empty, arm.px]
     return [arm.px, body.px, empty] if (behind if c["front"] else across) else [empty, body.px, arm.px]
 
 
@@ -225,7 +228,7 @@ def head(form, c, at, turn, mood):
 
 RESTING = dict(bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), hand=(72, 58), paddle=1.1,
                off=((26, 67), (30, 60)), mood="normal", across=False, sway=0, turn=0, reach_front=False,
-               palm=False, behind=False)
+               palm=False, behind=False, fold=0, arm_only=False)
 
 
 def pose(**k):
@@ -250,12 +253,12 @@ def between(a, b, t):
         return (joint[0] + math.cos(angle) * length, joint[1] + math.sin(angle) * length)
 
     out = dict(b if t >= 0.5 else a)  # what is either on or off changes halfway
-    for key in ("bob", "lean", "sway", "turn"):
+    for key in ("bob", "lean", "sway", "turn", "fold"):
         out[key] = mix(a[key], b[key])
     out["feet"] = tuple(spot(p, q) for p, q in zip(a["feet"], b["feet"]))
     out["paddle"] = swing(a["paddle"], b["paddle"])
     out["off"] = tuple(spot(p, q) for p, q in zip(a["off"], b["off"]))
-    shoulder = lambda p: (48 + p["lean"] + 10 - 8 * abs(p["turn"]), 55 + p["bob"])
+    shoulder = lambda p: (48 + p["lean"] + 10 - 8 * abs(p["turn"]), 55 + p["bob"] + p["fold"])
     out["elbow"] = arm(shoulder(a), shoulder(b), shoulder(out), a["elbow"], b["elbow"])
     out["hand"] = arm(a["elbow"], b["elbow"], out["elbow"], a["hand"], b["hand"])
     return out
@@ -287,12 +290,14 @@ def poses(front=False):
         side,
     ]
 
-    def stroke(back, forward, contact, follow, recover, push=None, x=fore, y=level):
+    def stroke(back, forward, contact, follow, recover, push=None, x=fore, y=level, past=None):
         """Contact is always picture 4 (CONTACT in src/main.js): both sides of it get pictures in between.
-        push: the second picture, where the plain way between does not look right. x, y: where the ball is met."""
+        push: the second picture, where the plain way between does not look right, and past: the one after the
+        contact. x, y: where the ball is met."""
         contact = at(contact, x, y)
+        past = past or between(contact, follow, 0.45)
         return [(back, 40), (push or between(back, forward, 0.5), 20), (forward, 20), (between(forward, contact, 0.5), 16),
-                (contact, 40), (between(contact, follow, 0.45), 26), (between(contact, follow, 0.8), 30), (follow, 50),
+                (contact, 40), (past, 26), (between(past, follow, 0.64), 30), (follow, 50),
                 (between(follow, recover, 0.3), 32), (between(follow, recover, 0.7), 32), (recover, 36),
                 (between(recover, ready, 0.5), 40)]
 
@@ -321,6 +326,12 @@ def poses(front=False):
              off=((28, 70), (36, 63)))
     high_back = F(lean=-3, bob=6, feet=((27, 105), (69, 105)), elbow=(55, 66), hand=(33, 52), paddle=2.0, across=True,
                   off=((23, 69), (17, 62)))
+    # Chiquita, after lesson footage: lean in over the table with the right foot forward, the elbow high and in front,
+    # the racket hanging at the belly. The forearm then swings round the elbow, out to the racket side.
+    over = dict(feet=((29, 102), (63, 105)) if front else ((29, 105), (61, 98)), off=((28, 74), (24, 63)))
+    half_tucked = F(lean=-4, bob=5, fold=3, elbow=(68, 65), hand=(62, 73), paddle=2.7, across=True, **over)
+    tucked = F(lean=-9, bob=6, fold=6, turn=-0.2, elbow=(61, 57), across=True,
+               **(dict(hand=(44, 65), paddle=3.75) if front else dict(hand=(39, 66), paddle=3.5)), **over)
     # Serves, after lesson footage. Bent low and still, racket and ball held close together. The body rises with
     # the throw and sinks again through the ball.
     palm, hit_y = (78, 67) if front else (70, 60)
@@ -371,6 +382,20 @@ def poses(front=False):
     dribble = [F(lean=-7, bob=6, feet=((28, 105), (66, 105)), elbow=(69, 72), hand=(77, 73), paddle=0.1,
                  off=((23, (top + 62) / 2 + 3 + d * 0.4), (26, top + d)), reach_front=True)
                for d in (0, 4, 6, 4, 1)]
+    tucking = load(half_tucked, tucked)
+    recover = F(lean=-2, bob=5, fold=2, elbow=(69, 66), hand=(76, 56), paddle=1.0, feet=((29, 105), (65, 104)),
+                off=((26, 70), (29, 62)))
+    bent = lambda **k: F(bob=6, fold=8, across=True, **k, **over)
+    if front:
+        flick = stroke(tucked, bent(lean=-11, turn=-0.2, elbow=(58, 54), hand=(41, 60), paddle=3.6),
+                       bent(lean=-12, elbow=(52, 52), hand=(36, 50), paddle=3.25),
+                       F(lean=-6, bob=5, fold=5, turn=0.3, elbow=(66, 60), hand=(80, 56), paddle=0.4, **over), recover,
+                       x=34, y=74, past=bent(lean=-10, turn=0.1, elbow=(61, 60), hand=(62, 73), paddle=-0.8))
+    else:  # from behind the elbow is hidden in front of the chest, and the racket shows beside the head
+        flick = stroke(tucked, bent(lean=-8, turn=-0.2, elbow=(48, 60), hand=(33, 61), paddle=3.3),
+                       bent(lean=-7, elbow=(46, 60), hand=(32, 52), paddle=2.9),
+                       F(lean=-3, bob=5, fold=5, turn=0.3, elbow=(68, 58), hand=(82, 50), paddle=0.5, **over), recover,
+                       x=18, y=50, past=bent(lean=-6, turn=0.1, elbow=(62, 57), hand=(65, 45), paddle=1.3))
     return [
         ("idle", [(p, 160) for p in idle]),  # feet wide, knees bent, both hands in front
         ("run", [q for n, p in enumerate(steps) for q in ((p, 45), (between(p, steps[(n + 1) % 4], 0.5), 35))]),
@@ -462,6 +487,11 @@ def poses(front=False):
             F(lean=1, bob=6, feet=((28, 105), (68, 105)), elbow=(62, 76), hand=(56, 73), paddle=2.2, across=True,
               off=((26, 71), (25, 67))), x=back_x)),
         ("dribble", [(p, 90) for p in dribble]),
+        ("load-flick", tucking),
+        ("flick", flick),
+        # The far player reaches over the table, which is drawn in front of that player: the arm once more, to go on top.
+        *([(f"over-{tag}", [({**p, "arm_only": True}, ms) for p, ms in pictures])
+           for tag, pictures in (("load-flick", tucking), ("flick", flick))] if front else []),
     ]
 
 

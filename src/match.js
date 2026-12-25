@@ -36,9 +36,14 @@ export const TUNING = {
   feet: { speed: 150, stand: 22, reach: 47, stretch: 32 },
   // Seconds between the press and the ideal moment. Up to perfect and good; later than late misses the ball.
   // lead: from the press to the contact. hold: an early swing waits until this long before the ideal moment.
-  timing: { perfect: 0.05, good: 0.115, late: 0.19, lead: 0.03, hold: 0.12 },
+  // flick: a chiquita has this share of the time, as the ball is taken early and close to the net.
+  timing: { perfect: 0.05, good: 0.115, late: 0.19, lead: 0.03, hold: 0.12, flick: 0.8 },
   // Hit zone around the player. forward is toward the net.
   reach: { forward: 16, z: 36, rx: 34, ry: 32, rz: 30 },
+  // Leaning in over the table for a short ball. A ball is short when the top of its bounce is at most far from the net.
+  // It is taken at rise of the way up, but not closer to the net than near. across: how far to the forehand side a
+  // player still steps round for it. forward, ry: the hit zone with feet moved by hand.
+  lean: { near: 50, far: 108, rise: 0.7, across: 40, forward: 52, ry: 46 },
   // time: flight time to the landing point. depth: 0 = at the net, 1 = table end.
   shots: {
     lob: { time: 1.02, depth: 0.76 },
@@ -46,14 +51,16 @@ export const TUNING = {
     smash: { time: 0.32, depth: 0.8 }, // by far the fastest; a low one takes longer, see strike()
     cut: { time: 0.8, depth: 0.64 },
     side: { time: 0.76, depth: 0.7 },
+    flick: { time: 0.44, depth: 0.76 }, // the chiquita; takes longer over a low ball, see strike()
   },
   // How hard the stroke is: base, plus or minus range while holding toward / away from the net.
   power: { base: 0.6, range: 0.35 },
   // Spin put on the ball, 0 to 1, as [least, added at full power]. Plus = topspin, minus = backspin.
-  spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1], side: [0.1, 0.1] },
+  spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1], side: [0.1, 0.1], flick: [0.25, 0.4] },
   // Sidespin at full power: of the sidespin stroke, mixed into a drive or cut, and mixed into a serve.
   // slow: a mixed drive or cut flies this much longer, as part of the swing goes sideways.
-  curve: { alone: 0.5, mixed: 0.3, serve: 0.6, slow: 1.12 },
+  // flick: a chiquita always bends, away from the racket arm.
+  curve: { alone: 0.5, mixed: 0.3, serve: 0.6, slow: 1.12, flick: 0.6 },
   // On a serve the lob key gives sidespin and the smash key no spin. servePower: a serve's usual spin.
   serveSpin: { drive: [0.35, 0.6], lob: [0, 0], smash: [0, 0], cut: [0, -1] },
   servePower: 0.85,
@@ -69,7 +76,7 @@ export const TUNING = {
   smashHeight: 14,
   // Where a serve lands. A short one has to be fetched over the table, a long one lands near the end.
   // A short cut lands a little further on, as it hardly moves forward after its bounce.
-  serveDepth: { short: { lob: 0.42, drive: 0.36, smash: 0.42, cut: 0.5 }, long: { lob: 0.84, drive: 0.84, smash: 0.84, cut: 0.86 } },
+  serveDepth: { short: { lob: 0.36, drive: 0.31, smash: 0.36, cut: 0.42 }, long: { lob: 0.84, drive: 0.84, smash: 0.84, cut: 0.86 } },
   steer: 50, // how far to the side the ball goes when left or right is held
 };
 
@@ -109,6 +116,9 @@ export function contact(shot, power, { top, side }, rubber = 'tension', forgive 
   } else if (shot === 'side') {
     // Brushing round the side minds the other spins less, but still has to match them.
     up = (back > 0 ? power - back : Math.max(0, over - power)) * 0.6;
+  } else if (shot === 'flick') {
+    // The wrist brings so much spin of its own that the incoming one matters little.
+    up = (back > 0 ? power - back : Math.max(0, over - power)) * 0.35;
   } else if (shot === 'cut') {
     // Slicing under topspin sends it up. A firm chop holds it better.
     if (back > 0) up = Math.min(0, power - back) * 0.5;
@@ -126,7 +136,7 @@ export function contact(shot, power, { top, side }, rubber = 'tension', forgive 
   return {
     pop: Math.max(0, up - free),
     dip: Math.max(0, -up - free),
-    shift: -side * grab * shift * (passive ? 1 : 1 - power * 0.4),
+    shift: -side * grab * shift * (passive ? 1 : shot === 'flick' ? 0.35 : 1 - power * 0.4),
   };
 }
 
@@ -157,6 +167,29 @@ export function intercept(b, side, { bounced = false, isServe = false } = {}) {
     z: at.z,
     time: n * STEP,
   };
+}
+
+/**
+ * Where and when a short ball can be taken with a chiquita: over the table, just before the top of its bounce.
+ * null when the ball is not short.
+ */
+export function shortSpot(b, side, bounced = false) {
+  const { near, far, rise } = TUNING.lean;
+  const at = { ...b };
+  let up = bounced ? at.vz : 0; // speed off the bounce, once it has landed
+  let spot = null;
+  for (let n = 0; n < 3 / STEP; n += 1) {
+    if (up && !spot && at.vz <= up * (1 - rise) && Math.abs(at.y) >= near) spot = { x: at.x, y: at.y, z: at.z, time: n * STEP };
+    if (up && at.vz <= 0) return spot && overTable(at) && Math.abs(at.y) <= far ? spot : null;
+    const above = at.z >= CONTACT;
+    fly(at);
+    if (above && at.z < CONTACT) {
+      if (!overTable(at) || at.y * dirOf(side) > 0) return null;
+      bounce(at);
+      up = at.vz;
+    }
+  }
+  return null;
 }
 
 export class Match {
@@ -209,6 +242,7 @@ export class Match {
     this.isServe = false; // true until the serve has bounced on both sides
     this.serveBounced = false;
     this.canReturn = null; // the side that may hit the ball now
+    this.short = false; // ... and the ball is short enough for a chiquita
     this.ball = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, cut: false, top: 0, side: 0, pace: 0, odd: false };
     this.lastContact = null; // what the spin did to the last return
     for (const p of this.players) p.meet = p.pressedAt = null;
@@ -230,7 +264,7 @@ export class Match {
    * inputs: [{ x, y, shot }, ...]. x and y are the direction held, -1 to 1, y plus = up the screen.
    * power (optional) sets the spin of a serve and, with automatic feet, the strength of a stroke.
    * curve (optional, only with automatic feet): -1 or 1 bends a stroke or serve to the left or right.
-   * shot is 'drive', 'lob', 'smash', 'cut' or 'side' (a rally stroke only) on the frame its key is pressed, otherwise null.
+   * shot is 'drive', 'lob', 'smash', 'cut', 'side' (a rally stroke only) or 'flick' (see canFlick) on the frame its key is pressed, otherwise null.
    */
   update(dt, inputs) {
     const events = [];
@@ -337,10 +371,13 @@ export class Match {
     const across = (spot.x - p.x) * dir;
     // A high ball is worth running around the backhand for: it can be smashed.
     const high = spot.z - TABLE.z > TUNING.smashHeight + 2;
-    const hand = p.meet?.hand ?? (across > (high ? -35 : -8) ? 1 : -1);
+    // A short low ball is met in front of the body with the backhand, ready for a chiquita.
+    const short = high ? null : this.flickSpot(side, bounced);
+    const hand = p.meet?.hand ?? (across > (high ? -35 : short ? TUNING.lean.across : -8) ? 1 : -1);
     p.meet = {
       ...spot,
       hand,
+      flick: short && hand < 0 ? { ...short, at: this.clock + short.time } : null,
       at: this.clock + spot.time,
       from: p.meet?.from ?? this.clock + this.auto.reaction[side],
       standX: spot.x - hand * dir * stand,
@@ -360,16 +397,29 @@ export class Match {
     return { x: clamp((x - p.x) / 6, -1, 1), y: clamp((y - p.y) / 6, -1, 1) };
   }
 
+  /** Where this side could take the ball with a chiquita, or null. It is a stroke against short serves and short cuts. */
+  flickSpot(side, bounced) {
+    return this.rally === 0 || this.ball.cut ? shortSpot(this.ball, side, bounced) : null;
+  }
+
+  /** Automatic feet: is there still time for a chiquita? */
+  canFlick(side) {
+    const { flick, late } = TUNING.timing;
+    const spot = this.canReturn === side ? this.players[side].meet?.flick : null;
+    return Boolean(spot) && this.clock <= spot.at + late * flick;
+  }
+
   /** Automatic feet: once the swing meets the ball, how well was it timed? null = no contact now. */
   timing(p) {
     if (this.canReturn !== p.side || p.pressedAt === null || p.hasHit) return null;
     const { perfect, good, late, lead, hold } = TUNING.timing;
-    const { at } = p.meet;
+    const flick = p.shot === 'flick';
+    const { at } = flick ? p.meet.flick : p.meet;
     if (this.clock < Math.max(p.pressedAt + lead, at - hold)) return null;
     const error = p.pressedAt - at;
     const gap = Math.abs(this.ball.x - p.x);
-    if (error > late || gap > TUNING.feet.reach) return null;
-    const size = Math.abs(error);
+    if (error > late * (flick ? TUNING.timing.flick : 1) || gap > TUNING.feet.reach) return null;
+    const size = Math.abs(error) / (flick ? TUNING.timing.flick : 1);
     let grade = size <= perfect ? 'perfect' : size <= good ? 'good' : 'off';
     const stretched = gap > TUNING.feet.stretch;
     if (stretched) grade = grade === 'perfect' ? 'good' : 'off';
@@ -435,10 +485,14 @@ export class Match {
     if (p.swingTime < swing.activeFrom || p.swingTime > swing.activeTo) return;
     const b = this.ball;
     const dir = dirOf(p.side);
+    // The smash key takes a short low ball with a chiquita, leaning in for it.
+    const flick = p.shot === 'smash' && this.short && b.z - TABLE.z < TUNING.smashHeight;
+    const { forward, ry } = flick ? TUNING.lean : reach;
     const offX = (b.x - p.x) / reach.rx;
-    const offY = ((b.y - p.y) * dir - reach.forward) / reach.ry;
+    const offY = ((b.y - p.y) * dir - forward) / ry;
     const offZ = (b.z - reach.z) / reach.rz;
     if (offX * offX + offY * offY + offZ * offZ > 1) return;
+    if (flick) p.shot = 'flick';
     this.strike(p, input, offY, null, events);
   }
 
@@ -449,7 +503,7 @@ export class Match {
     const dir = dirOf(p.side);
     const q = timed && QUALITY[timed.grade];
     const steer = q ? q.steer : TUNING.steer;
-    const hand = (b.x - p.x) * dir < 0 ? -1 : 1;
+    const hand = p.shot === 'flick' || (b.x - p.x) * dir < 0 ? -1 : 1;
     const shot = shots[p.shot];
     const tooLow = p.shot === 'smash' && b.z - TABLE.z < TUNING.smashHeight;
     // Rallies slowly speed up. Hitting far in front sends the ball long, hitting late leaves it short.
@@ -459,14 +513,18 @@ export class Match {
     const was = contact(p.shot, power, b, rubber, q ? q.forgive : 0);
     this.lastContact = { ...was, shot: p.shot, top: b.top, side: b.side };
     const passive = p.shot === 'cut' || p.shot === 'lob';
+    const flick = p.shot === 'flick';
     const lift = b.cut && (p.shot === 'drive' || p.shot === 'side') ? TUNING.liftTime : 1;
-    const bent = q && input.curve && p.shot !== 'side' ? TUNING.curve.slow : 1;
+    const bent = q && input.curve && p.shot !== 'side' && !flick ? TUNING.curve.slow : 1;
     const time = shot.time * bent * lift * Math.max(0.85, 1 - this.rally * 0.01)
       * (p.shot === 'drive' ? 1.12 - 0.2 * power : 1) * (1 + was.pop * (passive ? misread.floatTime : 0))
       / response(rubber, power).speed * (q ? q.time : 1);
     this.setSpin(p.shot, TUNING.spin[p.shot], power, rubber);
     if (q) b.top *= q.spin;
-    if (q && input.curve) {
+    if (flick) {
+      // The racket goes from the belly out to the racket side and takes the ball round with it.
+      b.side = -dir * TUNING.curve.flick * power * response(rubber, power).spin * (q ? q.spin : 1);
+    } else if (q && input.curve) {
       const { alone, mixed } = TUNING.curve;
       b.side = input.curve * (p.shot === 'side' ? alone : mixed) * power * response(rubber, power).spin * q.spin;
     }
@@ -481,7 +539,7 @@ export class Match {
     aim(b, targetX, targetY, time);
     let flight = time;
     // As flat and fast as the net allows.
-    while (p.shot === 'smash' && !tooLow && flight < 0.6 && heightAtNet(b) < TABLE.netTop + 4) {
+    while ((flick || (p.shot === 'smash' && !tooLow)) && flight < (flick ? 0.8 : 0.6) && heightAtNet(b) < TABLE.netTop + 4) {
       flight *= 1.06;
       aim(b, targetX, targetY, flight);
     }
@@ -554,6 +612,7 @@ export class Match {
       this.score(hitter, 'double', events);
     } else {
       this.canReturn = other;
+      this.short = this.flickSpot(other, true) !== null;
       if (this.auto) this.prepare(other); // a net cord may have changed the path
       this.isServe = false;
     }

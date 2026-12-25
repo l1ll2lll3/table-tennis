@@ -13,13 +13,14 @@ export const LEVELS = {
   // bend: how often it plays a sidespin stroke, or mixes sidespin into a drive, cut or serve.
   // corner: how often it aims away from the opponent instead of down the middle.
   // plan: how often it serves with the next attack already in mind.
-  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1, plan: 0.2 },
-  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3, plan: 0.55 },
-  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45, plan: 0.9 },
+  // flick: how often it leans in and takes a short ball with a chiquita.
+  easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1, plan: 0.2, flick: 0.05 },
+  normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3, plan: 0.55, flick: 0.3 },
+  hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45, plan: 0.9, flick: 0.6 },
 };
 
 // For watching two computers play: few mistakes, and every kind of shot gets its turn.
-export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, bend: 0.25, slip: 0.01, tempo: 1.3, plan: 1, variety: true };
+export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, bend: 0.25, slip: 0.01, tempo: 1.3, plan: 1, flick: 0.6, variety: true };
 
 // Before a serve: bounce the ball a few times while thinking, then crouch and hold still. In seconds.
 // beat: one bounce. bounces, still: least and most. weigh: extra stillness when the next point may end the game.
@@ -37,6 +38,7 @@ export class Cpu {
     this.random = random;
     this.plan = null; // for the incoming shot
     this.serving = null; // while getting ready to serve: { time, bounces, end, input }
+    this.lean = null; // made up its mind to take the coming short ball with a chiquita?
     this.idea = null; // the serve and the attack it should set up: { serve, shot, aim, state }
     this.used = used; // for variety; two players can share it
   }
@@ -83,6 +85,9 @@ export class Cpu {
   thinkTiming(match) {
     this.bends = true; // sidespin strokes belong to this way of playing
     const idle = { x: 0, y: 0, shot: null };
+    // A chiquita has to be decided on at once: the ball is met early, over the table.
+    if (match.phase !== 'rally' || !match.players[this.side].meet?.flick) this.lean = null;
+    else this.lean ??= this.random() < this.level.flick;
     if (match.phase !== 'rally' || match.canReturn !== this.side) {
       this.plan = null;
       return idle;
@@ -96,7 +101,8 @@ export class Cpu {
     }
     const { plan } = this;
     if (plan.steer !== null) return { ...plan.steer, shot: null };
-    if (match.clock < match.players[this.side].meet.at + plan.error) return idle;
+    const { meet } = match.players[this.side];
+    if (match.clock < (this.lean ? meet.flick : meet).at + plan.error) return idle;
     return this.play(match);
   }
 
@@ -150,11 +156,12 @@ export class Cpu {
     const b = match.ball;
     const seen = { top: this.misjudge(b.top, b.odd), side: this.misjudge(b.side, b.odd) };
     const rubber = match.rubbers[this.side];
-    const idea = this.followIdea(match, seen.top);
+    const flick = this.lean && match.canFlick(this.side);
+    const idea = flick ? null : this.followIdea(match, seen.top);
     if (idea && this.level.variety) this.used[idea.shot] = (this.used[idea.shot] ?? 0) + 1;
-    const shot = idea ? idea.shot : this.pickShot(b, seen.top);
+    const shot = flick ? 'flick' : idea ? idea.shot : this.pickShot(b, seen.top);
     let power = this.pickPower(shot, seen.top);
-    if (this.level.variety && !idea && this.random() < 0.35) {
+    if (this.level.variety && !idea && !flick && this.random() < 0.35) {
       // Now and then a soft touch, where the spin allows it.
       const { pop, dip } = contact(shot, 0.3, seen, rubber);
       if (pop === 0 && dip === 0) power = 0.3;
