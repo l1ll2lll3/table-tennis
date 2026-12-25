@@ -119,9 +119,17 @@ P 일시정지, M 소리 켜기/끄기, K 키 안내 켜기/끄기, Esc 메뉴
 
 ## 그림 고치기
 
-1. `art/*.aseprite`를 Aseprite에서 고쳐 저장합니다. 태그 이름(`idle`, `run`, `swing`(포핸드), `backhand`, `win`, `lose`, `load`·`drive`(무릎을 굽혔다 펴는 드라이브, `-backhand`는 백핸드), `serve`(서브 준비), `toss`, `strike`(서브 타구), `load-smash`·`smash`(스매시))은 그대로 두세요.
+1. `art/*.aseprite`를 Aseprite에서 고쳐 저장합니다. 태그 이름(`idle`, `run`, `swing`(포핸드), `backhand`, `win`, `lose`, `load`·`drive`(무릎을 굽혔다 펴는 드라이브, `-backhand`는 백핸드), `serve`(서브 준비), `toss`, `strike`(서브 타구), `load-smash`·`smash`(스매시), `load-cut`·`cut`(커트))은 그대로 두세요. 타법 태그는 5번째 그림이 공이 맞는 순간이어야 합니다.
 2. `python tools/export_sheets.py`로 `assets/`를 갱신합니다.
 3. 브라우저를 새로고침합니다.
+
+선수의 주요 자세 사이 그림은 `tools/make_art.py`의 `between()`이 계산해 만든 것입니다. `python tools/make_art.py --force`는 `art/`의 그림을 모두 새로 그리므로, 직접 고친 그림이 있으면 쓰지 마세요.
+
+## 소리
+
+타구음은 녹음이 아니라 `src/main.js`의 `KNOCKS` 값으로 만듭니다. [2026 전국남녀종별 탁구선수권대회 경기 영상](https://www.youtube.com/watch?v=WgNYUtOcvkc)의 소리를 재서 라켓은 약 2.7kHz, 탁구대는 약 1.2kHz로, 수 ms 만에 줄어들게 맞췄습니다.
+
+타법마다 때리는 소리와 러버에 긁히는 소리(`BRUSHES`)를 다른 비율(`TOUCHES`)로 섞습니다. 드라이브는 짧게 긁어 올리고, 커트는 길고 부드럽게 긁어 내리며, 스매시는 긁는 소리 없이 세게 때립니다. 회전을 세게 줄수록, 점착 러버일수록 더 긁히고 안티스핀 러버는 거의 긁히지 않습니다. 긁히는 소리는 잰 값이 아니라 귀에 맞게 정한 값입니다.
 
 색상 모드는 RGB, 블렌드 모드는 Normal만 지원합니다.
 `tools/make_art.py`는 처음 그림을 만든 스크립트입니다. `--force`를 붙이면 고친 그림을 덮어씁니다.

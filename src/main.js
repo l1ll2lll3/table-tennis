@@ -50,7 +50,11 @@ const RUBBER_NOTES = {
   tacky: '회전이 강함 · 세게 쳐야 살고 상대 회전도 많이 탐',
   anti: '느리고 회전이 약함 · 상대 회전을 안 타고 뒤집어 보냄',
 };
-const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike', 'smash'];
+const STROKES = ['swing', 'backhand', 'drive', 'drive-backhand', 'strike', 'smash', 'cut', 'cut-backhand'];
+// Pictures within a stroke: pushing off after the wind-up, meeting the ball, and back in balance.
+const PUSH = 2;
+const CONTACT = 4;
+const RECOVERED = 9;
 const TIMINGS = { perfect: '정타! ', early: '빠름 · ', late: '늦음 · ', stretch: '뻗어서 · ' };
 const RUBBER_SWAP = 5; // in automatic mode both players change rubber after this many points
 // What the automatic match shows, ticked off as it happens: [name, test on a hit event].
@@ -98,43 +102,143 @@ function spinReason(reason, was) {
   return was.top > 0.1 ? '탑회전에 공이 떴어요 · 드라이브로 눌러 치기' : '횡회전에 공이 떴어요 · 드라이브로 치기';
 }
 
+// Struck sounds, after a recording of a real match: the racket is a bright "tak", the table a rounder "tok".
+// Both are a few clear tones that are gone within hundredths of a second, with almost no hiss.
+// tones: [frequency, loudness, seconds until it has faded to a third]. tick: a tiny bit of noise at the start.
 const KNOCKS = {
-  // tone, how fast it dies away (seconds), noise band, share of noise
-  racket: { tone: 950, ring: 0.035, band: 1900, noise: 0.9 },
-  table: { tone: 1450, ring: 0.028, band: 3400, noise: 0.5 },
-  net: { tone: 210, ring: 0.06, band: 600, noise: 0.7 },
+  racket: { tones: [[2650, 1, 0.0055], [1320, 0.55, 0.008], [3900, 0.25, 0.003]], tick: 0.25 },
+  // A smash goes through the sponge to the wood: harder, with a body below the bright tone.
+  smash: { tones: [[2450, 1, 0.007], [1250, 0.8, 0.011], [620, 0.6, 0.014], [4300, 0.35, 0.003]], tick: 0.7 },
+  table: { tones: [[1180, 1, 0.007], [2360, 0.3, 0.004], [790, 0.3, 0.009]], tick: 0.12 },
+  net: { tones: [[310, 1, 0.014], [520, 0.5, 0.009]], tick: 0.1 },
+};
+const KNOCK_LENGTH = 0.09;
+// The rubber dragging over the ball. from, to: the pitch it slides between. rise, fall: seconds to swell and to fade.
+const BRUSHES = {
+  up: { from: 2300, to: 4300, rise: 0.004, fall: 0.019 }, // a drive: short and quick, upwards
+  down: { from: 2100, to: 1100, rise: 0.009, fall: 0.036 }, // a cut: longer and softer, downwards
+};
+// How a stroke sounds: hit is the knock, brush the rubbing. Spin strokes mostly rub, a smash only hits.
+const TOUCHES = {
+  drive: { hit: 0.32, brush: 1.2, way: 'up' },
+  side: { hit: 0.28, brush: 1.2, way: 'up' },
+  cut: { hit: 0.14, brush: 1.1, way: 'down' },
+  lob: { hit: 0.45, brush: 0.12, way: 'up' },
+  smash: { hit: 1.35, brush: 0, kind: 'smash' },
+};
+const SERVE_TOUCHES = { // struck more gently than in a rally
+  drive: { hit: 0.26, brush: 0.75, way: 'up' },
+  lob: { hit: 0.22, brush: 0.8, way: 'up' },
+  cut: { hit: 0.14, brush: 0.8, way: 'down' },
+  smash: { hit: 0.5, brush: 0 },
 };
 
-/** Plays one knock on an audio context. */
-function knockOn(ctx, out, at, kind, volume, clean) {
-  const { tone, ring, band, noise } = KNOCKS[kind];
-  const fade = (level, length) => {
+/** One knock as samples, peaking at 1. */
+function knockWave(rate, { tones, tick }) {
+  const wave = new Float32Array(Math.ceil(rate * KNOCK_LENGTH));
+  let noise = 0;
+  for (let i = 0; i < wave.length; i += 1) {
+    const t = i / rate;
+    noise += (Math.random() * 2 - 1 - noise) * 0.5; // takes the sharpest hiss off
+    let v = noise * tick * Math.exp(-t / 0.0012);
+    for (const [freq, level, fade] of tones) v += level * Math.sin(2 * Math.PI * freq * t) * Math.exp(-t / fade);
+    // Starts and ends at silence, so there is no click of its own.
+    wave[i] = v * Math.min(1, t / 0.0004) * Math.min(1, (wave.length - i) / (rate * 0.01));
+  }
+  const peak = wave.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  return wave.map((v) => v / peak);
+}
+
+/** One brush as samples, peaking at 1: noise squeezed into a narrow, sliding band, so it rubs without hissing. */
+function brushWave(rate, { from, to, rise, fall }) {
+  const wave = new Float32Array(Math.ceil(rate * (rise + fall * 5)));
+  let low = 0;
+  let band = 0;
+  let grain = 0; // the rubber catches and slips, which makes it rough
+  for (let i = 0; i < wave.length; i += 1) {
+    const t = i / rate;
+    const pitch = from + (to - from) * Math.min(1, t / (rise + fall * 1.5));
+    const f = 2 * Math.sin((Math.PI * pitch) / rate);
+    low += f * band;
+    band += f * (Math.random() * 2 - 1 - low - 0.55 * band);
+    const swell = t < rise ? Math.sin((Math.PI / 2) * (t / rise)) : Math.exp(-(t - rise) / fall);
+    grain += ((Math.random() * 2 - 1) * 6 - grain) * 0.05;
+    wave[i] = band * swell * Math.max(0.25, 1 + 0.7 * grain) * Math.min(1, (wave.length - i) / (rate * 0.005));
+  }
+  const peak = wave.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  return wave.map((v) => v / peak);
+}
+
+/** Everything the game plays goes through here: a small hall behind the sound, and no clipping when hits overlap. */
+class Speaker {
+  constructor(ctx) {
+    this.ctx = ctx;
+    // Leaves everything below 0.6 alone and bends louder peaks, so a knock keeps its shape.
+    const limit = ctx.createWaveShaper();
+    limit.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+      const v = i / 1024 - 1;
+      const over = Math.abs(v) - 0.6;
+      return over <= 0 ? v : Math.sign(v) * (0.6 + 0.3 * Math.tanh(over / 0.3));
+    });
+    limit.connect(ctx.destination);
+    this.out = ctx.createGain();
+    this.out.connect(limit);
+    const hall = ctx.createConvolver();
+    const length = Math.ceil(ctx.sampleRate * 0.16);
+    hall.normalize = false;
+    hall.buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (const side of [0, 1]) {
+      const data = hall.buffer.getChannelData(side);
+      let soft = 0;
+      for (let i = Math.ceil(ctx.sampleRate * 0.008); i < length; i += 1) {
+        soft += (Math.random() * 2 - 1 - soft) * 0.25;
+        data[i] = soft * 0.035 * Math.exp(-i / (ctx.sampleRate * 0.035));
+      }
+    }
+    this.out.connect(hall).connect(limit);
+    this.waves = {};
+  }
+
+  /** pan: -1 left to 1 right. bright: 0 to 1, a soft touch sounds duller. */
+  knock(kind, volume, { pan = 0, bright = 1, at = this.ctx.currentTime } = {}) {
+    const { ctx } = this;
+    // Three takes of each, so the same noise is not heard over and over.
+    this.waves[kind] ??= [0, 1, 2].map(() => {
+      const wave = KNOCKS[kind] ? knockWave(ctx.sampleRate, KNOCKS[kind]) : brushWave(ctx.sampleRate, BRUSHES[kind]);
+      const buffer = ctx.createBuffer(1, wave.length, ctx.sampleRate);
+      buffer.copyToChannel(wave, 0);
+      return buffer;
+    });
+    const source = ctx.createBufferSource();
+    source.buffer = this.waves[kind][Math.floor(Math.random() * 3)];
+    source.playbackRate.value = 0.97 + Math.random() * 0.06; // no two hits sound quite the same
+    const dull = ctx.createBiquadFilter();
+    dull.type = 'lowpass';
+    dull.frequency.value = 1400 + 9500 * bright;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(level * volume * 0.35, at);
-    gain.gain.exponentialRampToValueAtTime(0.0005, at + length);
-    gain.connect(out);
-    return gain;
-  };
-  const tap = (freq, length, level) => {
-    const osc = ctx.createOscillator();
-    osc.frequency.setValueAtTime(freq * 1.15, at);
-    osc.frequency.exponentialRampToValueAtTime(freq, at + 0.01);
-    osc.connect(fade(level, length));
-    osc.start(at);
-    osc.stop(at + length);
-  };
-  tap(tone * (0.97 + Math.random() * 0.06), ring * 2.5, 0.8);
-  if (clean) tap(260, 0.09, 0.9); // a clean hit has some weight behind it
-  const click = ctx.createBufferSource();
-  click.buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.03), ctx.sampleRate);
-  const data = click.buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
-  const filter = ctx.createBiquadFilter();
-  filter.type = 'bandpass';
-  filter.frequency.value = band;
-  filter.Q.value = 1.2;
-  click.connect(filter).connect(fade(noise * 1.6, 0.03));
-  click.start(at);
+    gain.gain.value = 0.5 * volume;
+    const place = ctx.createStereoPanner();
+    place.pan.value = pan;
+    source.connect(dull).connect(gain).connect(place).connect(this.out);
+    source.start(at);
+  }
+
+  /** A soft bell for points and wins. */
+  bell(freq, length, delay = 0) {
+    const { ctx } = this;
+    const at = ctx.currentTime + delay;
+    [[1, 0.09], [2, 0.025]].forEach(([times, level]) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = freq * times;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(level, at + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0005, at + length);
+      osc.connect(gain).connect(this.out);
+      osc.start(at);
+      osc.stop(at + length);
+    });
+  }
 }
 
 class Controls {
@@ -289,6 +393,8 @@ class GameScene extends Phaser.Scene {
     this.cup = null; // the tournament under way, also while the menu is open
     this.cupOpen = false; // its table is on screen
     this.names = NAMES;
+    // What is drawn of each player: see follow() and pose().
+    this.views = [0, 1].map(() => ({ x: null, y: null, speed: 0, running: false, load: null }));
     this.rubbers = ['tension', 'tension'];
     this.cpus = [null, null];
     this.autoFeet = true; // alone and in practice: the player runs by itself
@@ -651,7 +757,7 @@ class GameScene extends Phaser.Scene {
       }
     }
     pressed.clear();
-    this.draw();
+    this.draw(delta);
   }
 
   handle(e) {
@@ -659,13 +765,14 @@ class GameScene extends Phaser.Scene {
       // Drives and smashes are already wound up while the ball arrives: go straight to the push.
       const ready = this.sprites[e.side].anims.getName().startsWith('load');
       const { shot } = this.match.players[e.side];
-      this.playStroke(e.side, ready && ['drive', 'side', 'smash'].includes(shot) ? 1 : 0);
+      this.playStroke(e.side, ready && ['drive', 'side', 'smash'].includes(shot) ? PUSH : 0);
     } else if (e.type === 'hit') {
       const smash = e.shot === 'smash';
       if (e.shot === 'serve') this.sprites[e.side].play('strike');
-      else this.playStroke(e.side, 2); // jump to the contact pose
+      else this.playStroke(e.side, CONTACT);
       const clean = e.timing === 'perfect';
-      this.knock('racket', (smash ? 1.3 : e.cut ? 0.55 : 0.6 + 0.5 * e.power) * (clean ? 1.25 : e.timing && e.timing !== 'good' ? 0.5 : 1), clean);
+      const poor = e.timing === 'early' || e.timing === 'late' || e.timing === 'stretch';
+      this.touch(e, clean, poor);
       if (clean) this.freeze = smash ? 0.07 : 0.035; // the picture holds for a moment on a clean hit
       this.tick({ ...e, rubber: this.match.rubbers[e.side] });
       const at = project(e.x, e.y, e.z);
@@ -675,9 +782,9 @@ class GameScene extends Phaser.Scene {
       this.message.setText('');
       this.showShot(e, at);
     } else if (e.type === 'bounce') {
-      this.knock('table', 1);
+      this.knock('table', 0.75);
     } else if (e.type === 'net') {
-      this.knock('net', 1);
+      this.knock('net', 0.8);
     } else if (e.type === 'point') {
       this.lastPoint = spinReason(e.reason, this.match.lastContact);
       this.message.setText(this.drill ? REASONS[e.reason] : `${REASONS[e.reason]} ${this.names[e.side]} 득점`).setColor(COLORS[e.side]);
@@ -685,8 +792,8 @@ class GameScene extends Phaser.Scene {
         this.match.rubbers = this.match.rubbers.map((key) => this.nextRubber(key));
         this.lastPoint = '두 선수가 러버를 바꿉니다';
       }
-      this.beep(520, 0.1, 'square', 0.15);
-      this.beep(780, 0.16, 'square', 0.26);
+      this.bell(659, 0.25, 0.15);
+      this.bell(988, 0.4, 0.27);
     } else if (e.type === 'game') {
       const { history, winner } = this.match;
       this.message.setText(`${history.length}게임 ${this.names[e.side]} 승 ${history.at(-1).join(' : ')}`).setColor(COLORS[e.side]);
@@ -698,7 +805,7 @@ class GameScene extends Phaser.Scene {
         this.saveCup();
       }
       this.message.setText(`${this.names[e.side]} 승리!${this.match.bestOf > 1 ? ` ${games.join(' : ')}` : ''}`).setColor(COLORS[e.side]);
-      [523, 659, 784, 1047].forEach((f, i) => this.beep(f, 0.16, 'square', i * 0.13));
+      [523, 659, 784, 1047].forEach((f, i) => this.bell(f, 0.45, i * 0.13));
     }
   }
 
@@ -736,12 +843,12 @@ class GameScene extends Phaser.Scene {
     const { anims } = this.sprites[side];
     const { shot } = this.match.players[side];
     const stroke = this.stroke(side);
-    // A drive has its own stroke: down on one knee, then up through the ball.
-    const drive = stroke === 'backhand' ? 'drive-backhand' : 'drive';
-    const config = { key: shot === 'drive' || shot === 'side' ? drive : shot === 'smash' && stroke === 'swing' ? 'smash' : stroke, startFrame };
-    // A cut chops from high to low: the same stroke backwards.
-    if (shot === 'cut') anims.playReverse(config);
-    else anims.play(config);
+    const back = stroke === 'backhand' ? '-backhand' : '';
+    // A drive goes down on one knee, then up through the ball. A cut chops from high to low.
+    const key = shot === 'drive' || shot === 'side' ? `drive${back}` : shot === 'cut' ? `cut${back}`
+      : shot === 'smash' && !back ? 'smash' : stroke;
+    // The stroke already under way carries on; it only skips ahead to the ball.
+    anims.play({ key, startFrame });
   }
 
   /** What a player does between strokes. */
@@ -752,15 +859,43 @@ class GameScene extends Phaser.Scene {
     if (match.phase === 'toss' && side === match.server) return 'toss';
     // The ball is about to arrive: sink onto the knee on that side, ready to push off.
     const ahead = (ball.y - p.y) * dirOf(side);
-    if (match.canReturn === side && ahead > 0 && ahead < 75 && Math.abs(ball.x - p.x) < 55) {
-      if (this.stroke(side) === 'backhand') return 'load-backhand';
+    const view = this.views[side];
+    const near = ahead > 0 && ahead < 75 && Math.abs(ball.x - p.x) < 55;
+    if (match.canReturn !== side) view.load = null;
+    // Once sunk for a ball, stay down for it instead of switching to and fro.
+    if (match.canReturn === side && (near || (match.auto && view.load))) {
+      // The arrows held show which stroke is coming.
+      const { since, way } = this.charge;
+      const held = side === 0 && !this.cpus[0] && match.auto && since !== null;
       const high = p.meet && p.meet.z - TABLE.z > TUNING.smashHeight + 2;
-      return high ? 'load-smash' : 'load';
+      if (!view.load || !match.auto) view.load = { back: this.stroke(side) === 'backhand', high };
+      const { back } = view.load;
+      if (held && way.y < 0) return back ? 'load-cut-backhand' : 'load-cut';
+      if (back) return 'load-backhand';
+      return view.load.high && !held ? 'load-smash' : 'load';
     }
-    return p.moving && !this.paused ? 'run' : 'idle';
+    return view.running && !this.paused ? 'run' : 'idle';
   }
 
-  draw() {
+  /**
+   * Where to draw a player. In the rules feet start and stop at once; here they speed up and slow down,
+   * and tiny corrections do not count as running.
+   */
+  follow(p, side, delta) {
+    const view = this.views[side];
+    if (this.paused) return view;
+    const dt = Math.min(delta, 100) / 1000;
+    if (view.x === null || Math.hypot(p.x - view.x, p.y - view.y) > 60) Object.assign(view, { x: p.x, y: p.y, speed: 0 });
+    const share = 1 - Math.exp(-dt / 0.045);
+    const [dx, dy] = [(p.x - view.x) * share, (p.y - view.y) * share];
+    view.x += dx;
+    view.y += dy;
+    if (dt > 0) view.speed += (Math.hypot(dx, dy) / dt - view.speed) * (1 - Math.exp(-dt / 0.05));
+    view.running = view.speed > (view.running ? 18 : 45);
+    return view;
+  }
+
+  draw(delta = 0) {
     const { match } = this;
     const { ball } = match;
     const finished = match.phase === 'point' || match.phase === 'over';
@@ -770,10 +905,12 @@ class GameScene extends Phaser.Scene {
     this.tableMarks.clear();
     match.players.forEach((p, side) => {
       const s = this.sprites[side];
-      const feet = project(p.x, p.y, 0);
+      const view = this.follow(p, side, delta);
+      const feet = project(view.x, view.y, 0);
       s.setPosition(Math.round(feet.x), Math.round(feet.y));
       this.floorShadows.fillEllipse(s.x, s.y, 26 * feet.scale, 5 * feet.scale);
-      const swinging = s.anims.isPlaying && STROKES.includes(s.anims.getName());
+      const swinging = s.anims.isPlaying && STROKES.includes(s.anims.getName())
+        && !(view.running && s.anims.getName() !== 'strike' && s.anims.currentFrame.index > RECOVERED);
       if (match.phase === 'over') this.loop(s, side === match.winner ? 'win' : 'lose');
       else if (!swinging) this.loop(s, this.pose(p, side));
       this.scoreTexts[side].setText(String(match.scores[side])).setVisible(this.started);
@@ -891,26 +1028,33 @@ class GameScene extends Phaser.Scene {
     if (sprite.anims.getName() !== key || !sprite.anims.isPlaying) sprite.play({ key, repeat: -1 });
   }
 
-  /** Celluloid sounds: a short click of noise plus a ringing tone. racket: tak, table: tok. */
-  knock(kind, volume, clean = false) {
+  /** The speaker once sound may play, or null. */
+  get speaker() {
     const ctx = this.sound.context;
-    if (!ctx || this.sound.mute || ctx.state !== 'running') return;
-    knockOn(ctx, ctx.destination, ctx.currentTime, kind, volume, clean);
+    if (!ctx || this.sound.mute || ctx.state !== 'running') return null;
+    if (this.speakerNow?.ctx !== ctx) this.speakerNow = new Speaker(ctx);
+    return this.speakerNow;
   }
 
-  beep(freq, length, wave, delay = 0) {
-    const ctx = this.sound.context;
-    if (!ctx || this.sound.mute || ctx.state !== 'running') return;
-    const at = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(wave === 'square' ? 0.05 : 0.16, at);
-    gain.gain.exponentialRampToValueAtTime(0.001, at + length);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(at);
-    osc.stop(at + length);
+  /** A knock where the ball is: quieter on the far side, and a little to the left or right. */
+  knock(kind, volume, bright = 1) {
+    const { x, y } = this.match.ball;
+    const far = Math.min(1, Math.max(0, (y + TABLE.y) / (2 * TABLE.y)));
+    this.speaker?.knock(kind, volume * (1 - 0.3 * far), { pan: Math.max(-0.5, Math.min(0.5, x / 160)), bright });
+  }
+
+  /** The racket meets the ball: a knock and a rub, mixed by the stroke, its spin and the rubber. */
+  touch(e, clean, poor) {
+    const { hit, brush, way, kind = 'racket' } = e.shot === 'serve' ? SERVE_TOUCHES[e.kind] : TOUCHES[e.shot];
+    const force = 0.6 + 0.5 * e.power;
+    // A grippy rubber rubs more. Off the sweet spot the ball is not caught, only bumped.
+    const grip = Math.min(1.2, RUBBERS[this.match.rubbers[e.side]].spin) * (poor ? 0.45 : 1);
+    this.knock(kind, hit * force * (clean ? 1.15 : poor ? 0.9 : 1), kind === 'smash' ? 1 : poor ? 0.05 : clean ? 0.8 : 0.4);
+    if (brush) this.knock(way, brush * force * grip, clean ? 1 : 0.6);
+  }
+
+  bell(freq, length, delay = 0) {
+    this.speaker?.bell(freq, length, delay);
   }
 }
 

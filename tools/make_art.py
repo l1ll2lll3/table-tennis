@@ -184,120 +184,215 @@ def player_frame(c, bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), 
     return [arm.px, body.px, empty] if (behind if c["front"] else across) else [empty, body.px, arm.px]
 
 
-def player(name, c):
-    F = lambda **k: player_frame(c, **k)
-    frames = [
-        # idle 0-3: feet wide, knees bent, both hands in front
-        *(F(bob=b, feet=((30, 105), (66, 105)), elbow=(69, 68 + b), hand=(73, 58 + b),
-            off=((25, 67 + b), (30, 60 + b))) for b in (4, 5, 6, 5)),
-        # run 4-7: side steps
+RESTING = dict(bob=0, lean=0, feet=((39, 105), (57, 105)), elbow=(68, 68), hand=(72, 58), paddle=1.1,
+               off=((26, 67), (30, 60)), mood="normal", across=False, sway=0, turn=0, reach_front=False,
+               palm=False, behind=False)
+
+
+def pose(**k):
+    return {**RESTING, **k}
+
+
+def between(a, b, t):
+    """The pose a share t of the way from a to b. Arms swing round their joints, so they keep their length."""
+    mix = lambda p, q: p + (q - p) * t
+    spot = lambda p, q: (mix(p[0], q[0]), mix(p[1], q[1]))
+
+    def swing(p, q, short=True):
+        d = q - p
+        if short:
+            d = (d + math.pi) % (2 * math.pi) - math.pi
+        return p + d * t
+
+    def arm(joint_a, joint_b, joint, end_a, end_b):
+        va, vb = [(e[0] - o[0], e[1] - o[1]) for e, o in ((end_a, joint_a), (end_b, joint_b))]
+        angle = swing(math.atan2(va[1], va[0]), math.atan2(vb[1], vb[0]))
+        length = mix(math.hypot(*va), math.hypot(*vb))
+        return (joint[0] + math.cos(angle) * length, joint[1] + math.sin(angle) * length)
+
+    out = dict(b if t >= 0.5 else a)  # what is either on or off changes halfway
+    for key in ("bob", "lean", "sway", "turn"):
+        out[key] = mix(a[key], b[key])
+    out["feet"] = tuple(spot(p, q) for p, q in zip(a["feet"], b["feet"]))
+    out["paddle"] = swing(a["paddle"], b["paddle"])
+    out["off"] = tuple(spot(p, q) for p, q in zip(a["off"], b["off"]))
+    shoulder = lambda p: (48 + p["lean"] + 10 - 8 * abs(p["turn"]), 55 + p["bob"])
+    out["elbow"] = arm(shoulder(a), shoulder(b), shoulder(out), a["elbow"], b["elbow"])
+    out["hand"] = arm(a["elbow"], b["elbow"], out["elbow"], a["hand"], b["hand"])
+    return out
+
+
+def poses():
+    """Every animation as (tag, [(pose, milliseconds), ...]). The key poses are drawn by hand, the rest between."""
+    F = pose
+    idle = [F(bob=b, feet=((30, 105), (66, 105)), elbow=(69, 68 + b), hand=(73, 58 + b),
+              off=((25, 67 + b), (30, 60 + b))) for b in (4, 5, 6, 5)]
+    ready = idle[0]
+    side = F(bob=3, feet=((34, 105), (62, 105)), elbow=(69, 71), hand=(73, 61), off=((26, 71), (27, 63)))
+    steps = [
         F(lean=3, bob=4, feet=((27, 100), (64, 105)), elbow=(70, 72), hand=(74, 62), off=((26, 71), (18, 65))),
-        F(bob=3, feet=((34, 105), (62, 105)), elbow=(69, 71), hand=(73, 61), off=((26, 71), (27, 63))),
+        side,
         F(lean=-3, bob=4, feet=((32, 105), (69, 100)), elbow=(67, 72), hand=(72, 62), off=((23, 71), (28, 64))),
-        F(bob=3, feet=((34, 105), (62, 105)), elbow=(69, 71), hand=(73, 61), off=((26, 71), (27, 63))),
-        # swing 8-12: wind-up, forward, contact, follow-through, recover
-        F(lean=6, bob=6, feet=((28, 105), (68, 105)), turn=0.5, elbow=(69, 74), hand=(78, 83), paddle=-0.5,
-          off=((70, 70), (79, 64)), reach_front=True),
-        F(lean=3, bob=5, feet=((28, 105), (68, 105)), elbow=(73, 70), hand=(82, 69), paddle=0.2,
-          off=((25, 69), (22, 61))),
-        F(lean=-1, bob=3, feet=((28, 105), (68, 104)), elbow=(71, 63), hand=(79, 54), paddle=0.8,
-          off=((23, 66), (29, 56))),
-        F(lean=-4, sway=-3, bob=3, feet=((28, 105), (68, 102)), turn=-0.3, elbow=(60, 50), hand=(47, 43),
-          paddle=2.4, off=((20, 65), (26, 58))),
-        F(lean=-1, bob=4, feet=((30, 105), (66, 105)), elbow=(67, 67), hand=(69, 57), paddle=1.4,
-          off=((24, 70), (29, 63))),
-        # backhand 13-17: the same five steps with the racket arm in front of the body
-        F(lean=-3, bob=6, feet=((28, 105), (68, 105)), elbow=(58, 74), hand=(34, 76), paddle=3.4, across=True,
-          off=((23, 68), (16, 60))),
-        F(lean=-2, bob=5, feet=((28, 105), (68, 105)), elbow=(54, 70), hand=(30, 66), paddle=2.9, across=True,
-          off=((24, 70), (30, 78))),
-        F(bob=3, feet=((28, 105), (68, 105)), elbow=(50, 62), hand=(26, 54), paddle=2.4, across=True,
-          off=((25, 67), (17, 74))),
-        F(lean=2, bob=3, feet=((28, 105), (68, 105)), elbow=(50, 56), hand=(31, 45), paddle=1.9, across=True,
-          off=((27, 66), (18, 73))),
-        F(lean=1, bob=4, feet=((30, 105), (66, 105)), elbow=(68, 69), hand=(71, 59), paddle=1.3,
-          off=((26, 71), (30, 64))),
-        # win 18-19
-        F(mood="happy", elbow=(68, 42), hand=(68, 28), paddle=1.5, off=((28, 42), (27, 28))),
-        F(mood="happy", bob=-6, feet=((38, 98), (58, 98)), elbow=(68, 36), hand=(68, 22),
-          paddle=1.5, off=((28, 36), (27, 22))),
-        # lose 20
-        F(mood="sad", bob=5, elbow=(63, 72), hand=(63, 84), paddle=-1.3, off=((33, 72), (33, 85))),
-        # Forehand drive, after slow-motion footage. load 21-22: the chest turns to the racket side, the
-        # weight sinks onto the right leg, the left leg stays long and the racket goes behind the back.
-        F(lean=8, bob=6, feet=((25, 105), (71, 105)), turn=0.5, elbow=(69, 75), hand=(62, 83), paddle=-2.5,
-          off=((72, 70), (82, 66)), reach_front=True),
-        LOADED := F(lean=17, sway=1, bob=10, feet=((21, 105), (75, 105)), turn=1, elbow=(54, 77), hand=(37, 84),
-                    paddle=3.4, behind=True, off=((83, 73), (92, 80)), reach_front=True),
-        # drive 23-27: loaded, hips and chest turn back, contact with the arm out wide,
-        # weight over on the left leg with the racket past the head, recover
-        LOADED,
-        F(lean=10, bob=8, feet=((21, 105), (75, 105)), turn=0.5, elbow=(70, 77), hand=(78, 86), paddle=-0.6,
-          off=((42, 70), (38, 60)), reach_front=True),
-        F(lean=2, sway=-1, bob=5, feet=((21, 105), (75, 104)), elbow=(72, 64), hand=(83, 56), paddle=0.5,
-          off=((24, 66), (31, 53))),
-        F(lean=-5, sway=-8, bob=6, feet=((23, 105), (75, 102)), turn=-0.5, elbow=(56, 49), hand=(42, 40),
-          paddle=2.3, off=((18, 67), (25, 57))),
-        F(lean=-2, sway=-2, bob=4, feet=((28, 105), (69, 105)), elbow=(66, 66), hand=(67, 56), paddle=1.5,
-          off=((23, 70), (28, 63))),
-        # load backhand 28-29: square to the table, both knees out over the feet, racket at the left hip
-        F(lean=-2, bob=7, feet=((26, 105), (70, 105)), elbow=(60, 75), hand=(36, 76), paddle=3.3, across=True,
-          off=((23, 69), (17, 60))),
-        LOADED_BACK := F(lean=-4, sway=-2, bob=11, feet=((23, 105), (73, 105)), turn=-0.4, elbow=(58, 80),
-                         hand=(31, 82), paddle=3.5, across=True, off=((21, 72), (13, 64))),
-        # backhand drive 30-34
-        LOADED_BACK,
-        F(lean=-2, sway=-1, bob=7, feet=((23, 105), (73, 105)), elbow=(54, 72), hand=(29, 69), paddle=2.9,
-          across=True, off=((23, 71), (29, 79))),
-        F(lean=0, bob=3, feet=((23, 105), (73, 105)), elbow=(50, 62), hand=(25, 54), paddle=2.5, across=True,
-          off=((25, 67), (17, 74))),
-        F(lean=3, sway=2, bob=3, feet=((23, 105), (73, 105)), turn=0.3, elbow=(73, 56), hand=(82, 45),
-          paddle=1.0, off=((29, 67), (20, 74))),
-        F(lean=1, bob=4, feet=((28, 105), (68, 105)), elbow=(69, 67), hand=(74, 57), paddle=1.2,
-          off=((26, 70), (31, 63))),
-        # serve stance 35-36: side-on and low, the ball on the open palm
-        *(F(lean=-8, sway=-1, bob=b, feet=((26, 105), (66, 105)), elbow=(66, 68 + b), hand=(78, 70 + b), paddle=0.3,
-            off=((45, 66 + b), (64, 63)), reach_front=True, palm=True) for b in (6, 7)),
-        # toss 37-39: the palm throws the ball up, then the racket goes back and the weight sinks to the right
+        side,
+    ]
+
+    def stroke(back, forward, contact, follow, recover, push=None):
+        """Contact is always picture 4 (CONTACT in src/main.js): both sides of it get pictures in between.
+        push: the second picture, where the plain way between does not look right."""
+        return [(back, 40), (push or between(back, forward, 0.5), 20), (forward, 20), (between(forward, contact, 0.5), 16),
+                (contact, 40), (between(contact, follow, 0.45), 26), (between(contact, follow, 0.8), 30), (follow, 50),
+                (between(follow, recover, 0.3), 32), (between(follow, recover, 0.7), 32), (recover, 36),
+                (between(recover, ready, 0.5), 40)]
+
+    def load(half, full):
+        return [(between(ready, half, 0.5), 30), (half, 40), (between(half, full, 0.5), 45), (full, 200)]
+
+    # Forehand drive, after slow-motion footage. The chest turns to the racket side, the weight sinks onto
+    # the right leg, the left leg stays long and the racket goes behind the back.
+    loaded = F(lean=17, sway=1, bob=10, feet=((21, 105), (75, 105)), turn=1, elbow=(54, 77), hand=(37, 84),
+               paddle=3.4, behind=True, off=((83, 73), (92, 80)), reach_front=True)
+    half_loaded = F(lean=8, bob=6, feet=((25, 105), (71, 105)), turn=0.5, elbow=(69, 75), hand=(62, 83),
+                    paddle=-2.5, off=((72, 70), (82, 66)), reach_front=True)
+    # Square to the table, both knees out over the feet, racket at the left hip.
+    loaded_back = F(lean=-4, sway=-2, bob=11, feet=((23, 105), (73, 105)), turn=-0.4, elbow=(58, 80),
+                    hand=(31, 82), paddle=3.5, across=True, off=((21, 72), (13, 64)))
+    half_back = F(lean=-2, bob=7, feet=((26, 105), (70, 105)), elbow=(60, 75), hand=(36, 76), paddle=3.3,
+                  across=True, off=((23, 69), (17, 60)))
+    # Smash, after footage of high balls: side-on, the free hand points up at the ball and the racket goes
+    # far out to the side.
+    half_aimed = F(lean=4, bob=3, feet=((26, 105), (70, 105)), turn=0.5, elbow=(71, 66), hand=(80, 72), paddle=-0.2,
+                   off=((34, 48), (30, 34)))
+    aimed = F(lean=8, sway=3, bob=6, feet=((23, 105), (73, 105)), turn=0.8, elbow=(74, 71), hand=(86, 73),
+              paddle=-0.1, off=((37, 46), (32, 29)))
+    # Cut: the racket waits high and slices down under the ball.
+    high = F(lean=5, bob=6, feet=((27, 105), (69, 105)), turn=0.4, elbow=(74, 62), hand=(80, 47), paddle=1.3,
+             off=((28, 70), (36, 63)))
+    high_back = F(lean=-3, bob=6, feet=((27, 105), (69, 105)), elbow=(55, 66), hand=(33, 52), paddle=2.0, across=True,
+                  off=((23, 69), (17, 62)))
+    stance = [F(lean=-8, sway=-1, bob=b, feet=((26, 105), (66, 105)), elbow=(66, 68 + b), hand=(78, 70 + b), paddle=0.3,
+                off=((45, 66 + b), (64, 63)), reach_front=True, palm=True) for b in (6, 7)]
+    toss = [
         F(lean=-8, bob=4, feet=((26, 105), (66, 105)), elbow=(68, 70), hand=(81, 68), paddle=0.5,
           off=((46, 64), (66, 52)), reach_front=True, palm=True),
         F(lean=-6, sway=3, bob=6, feet=((25, 105), (68, 105)), elbow=(72, 66), hand=(85, 60), paddle=0.8,
           off=((44, 66), (60, 57)), reach_front=True),
         F(lean=-4, sway=6, bob=9, feet=((24, 105), (70, 105)), elbow=(73, 68), hand=(86, 62), paddle=0.9,
           off=((32, 70), (41, 74)), reach_front=True),
-        # serve strike 40-42: contact, follow-through onto the left foot, recover
+    ]
+    strike = [
         F(lean=-6, sway=-2, bob=6, feet=((25, 105), (70, 105)), elbow=(66, 64), hand=(66, 55), paddle=1.45,
           off=((24, 67), (31, 75))),
         F(lean=-9, sway=-6, bob=7, feet=((23, 105), (69, 102)), elbow=(56, 68), hand=(46, 60), paddle=2.6,
           off=((18, 67), (12, 75))),
         F(lean=-3, sway=-2, bob=5, feet=((28, 105), (66, 105)), elbow=(66, 69), hand=(69, 60), paddle=1.3,
           off=((22, 70), (27, 63))),
-        # Smash, after footage of high balls. load 43-44: side-on, the free hand points up at the ball
-        # and the racket goes far out to the side.
-        F(lean=4, bob=3, feet=((26, 105), (70, 105)), turn=0.5, elbow=(71, 66), hand=(80, 72), paddle=-0.2,
-          off=((34, 48), (30, 34))),
-        AIMED := F(lean=8, sway=3, bob=6, feet=((23, 105), (73, 105)), turn=0.8, elbow=(74, 71), hand=(86, 73),
-                   paddle=-0.1, off=((37, 46), (32, 29))),
-        # smash 45-49: aimed, step in with the left foot, contact high in front, fold over the left leg
-        AIMED,
-        F(lean=4, bob=1, feet=((25, 98), (72, 105)), turn=0.4, elbow=(75, 58), hand=(87, 50), paddle=0.8,
-          off=((31, 52), (26, 39))),
-        F(lean=-3, sway=-3, bob=-1, feet=((23, 105), (71, 102)), elbow=(67, 45), hand=(76, 35), paddle=0.9,
-          off=((23, 63), (30, 71))),
-        F(lean=-12, sway=-7, bob=5, feet=((22, 105), (73, 101)), turn=-0.6, elbow=(32, 51), hand=(19, 54),
-          paddle=2.7, across=True, off=((15, 70), (21, 79))),
-        F(lean=-13, sway=-8, bob=9, feet=((22, 105), (72, 102)), turn=-0.7, elbow=(28, 72), hand=(15, 77),
-          paddle=3.4, across=True, off=((15, 69), (9, 61))),
     ]
-    durations = [160] * 4 + [80] * 4 + [50, 40, 80, 70, 60] * 2 + [180] * 2 + [500]
-    durations += ([60, 200] + [50, 50, 90, 90, 70]) * 2 + [320] * 2 + [190, 190, 240] + [80, 120, 100]
-    durations += [60, 180] + [45, 40, 90, 110, 100]
+    return [
+        ("idle", [(p, 160) for p in idle]),  # feet wide, knees bent, both hands in front
+        ("run", [q for n, p in enumerate(steps) for q in ((p, 45), (between(p, steps[(n + 1) % 4], 0.5), 35))]),
+        ("swing", stroke(
+            F(lean=6, bob=6, feet=((28, 105), (68, 105)), turn=0.5, elbow=(69, 74), hand=(78, 83), paddle=-0.5,
+              off=((70, 70), (79, 64)), reach_front=True),
+            F(lean=3, bob=5, feet=((28, 105), (68, 105)), elbow=(73, 70), hand=(82, 69), paddle=0.2,
+              off=((25, 69), (22, 61))),
+            F(lean=-1, bob=3, feet=((28, 105), (68, 104)), elbow=(71, 63), hand=(79, 54), paddle=0.8,
+              off=((23, 66), (29, 56))),
+            F(lean=-4, sway=-3, bob=3, feet=((28, 105), (68, 102)), turn=-0.3, elbow=(60, 50), hand=(47, 43),
+              paddle=2.4, off=((20, 65), (26, 58))),
+            F(lean=-1, bob=4, feet=((30, 105), (66, 105)), elbow=(67, 67), hand=(69, 57), paddle=1.4,
+              off=((24, 70), (29, 63))))),
+        ("backhand", stroke(  # the same steps with the racket arm in front of the body
+            F(lean=-3, bob=6, feet=((28, 105), (68, 105)), elbow=(58, 74), hand=(34, 76), paddle=3.4, across=True,
+              off=((23, 68), (16, 60))),
+            F(lean=-2, bob=5, feet=((28, 105), (68, 105)), elbow=(54, 70), hand=(30, 66), paddle=2.9, across=True,
+              off=((24, 70), (30, 78))),
+            F(bob=3, feet=((28, 105), (68, 105)), elbow=(50, 62), hand=(26, 54), paddle=2.4, across=True,
+              off=((25, 67), (17, 74))),
+            F(lean=2, bob=3, feet=((28, 105), (68, 105)), elbow=(50, 56), hand=(31, 45), paddle=1.9, across=True,
+              off=((27, 66), (18, 73))),
+            F(lean=1, bob=4, feet=((30, 105), (66, 105)), elbow=(68, 69), hand=(71, 59), paddle=1.3,
+              off=((26, 71), (30, 64))))),
+        ("win", [(F(mood="happy", elbow=(68, 42), hand=(68, 28), paddle=1.5, off=((28, 42), (27, 28))), 180),
+                 (F(mood="happy", bob=-6, feet=((38, 98), (58, 98)), elbow=(68, 36), hand=(68, 22),
+                    paddle=1.5, off=((28, 36), (27, 22))), 180)]),
+        ("lose", [(F(mood="sad", bob=5, elbow=(63, 72), hand=(63, 84), paddle=-1.3, off=((33, 72), (33, 85))), 500)]),
+        ("load", load(half_loaded, loaded)),
+        ("drive", stroke(  # hips and chest turn back, contact out wide, weight over on the left leg
+            loaded,
+            F(lean=10, bob=8, feet=((21, 105), (75, 105)), turn=0.5, elbow=(70, 77), hand=(78, 86), paddle=-0.6,
+              off=((42, 70), (38, 60)), reach_front=True),
+            F(lean=2, sway=-1, bob=5, feet=((21, 105), (75, 104)), elbow=(72, 64), hand=(83, 56), paddle=0.5,
+              off=((24, 66), (31, 53))),
+            F(lean=-5, sway=-8, bob=6, feet=((23, 105), (75, 102)), turn=-0.5, elbow=(56, 49), hand=(42, 40),
+              paddle=2.3, off=((18, 67), (25, 57))),
+            F(lean=-2, sway=-2, bob=4, feet=((28, 105), (69, 105)), elbow=(66, 66), hand=(67, 56), paddle=1.5,
+              off=((23, 70), (28, 63))),
+            # the racket passes low beside the knee, but not through the floor
+            push=F(lean=14, bob=9, feet=((21, 105), (75, 105)), turn=0.75, elbow=(66, 78), hand=(60, 87), paddle=-1.0,
+                   off=((62, 72), (66, 69)), reach_front=True))),
+        ("load-backhand", load(half_back, loaded_back)),
+        ("drive-backhand", stroke(
+            loaded_back,
+            F(lean=-2, sway=-1, bob=7, feet=((23, 105), (73, 105)), elbow=(54, 72), hand=(29, 69), paddle=2.9,
+              across=True, off=((23, 71), (29, 79))),
+            F(lean=0, bob=3, feet=((23, 105), (73, 105)), elbow=(50, 62), hand=(25, 54), paddle=2.5, across=True,
+              off=((25, 67), (17, 74))),
+            F(lean=3, sway=2, bob=3, feet=((23, 105), (73, 105)), turn=0.3, elbow=(73, 56), hand=(82, 45),
+              paddle=1.0, off=((29, 67), (20, 74))),
+            F(lean=1, bob=4, feet=((28, 105), (68, 105)), elbow=(69, 67), hand=(74, 57), paddle=1.2,
+              off=((26, 70), (31, 63))))),
+        ("serve", [(p, 320) for p in stance]),  # side-on and low, the ball on the open palm
+        # The palm throws the ball up, then the racket goes back and the weight sinks to the right.
+        ("toss", [(between(stance[0], toss[0], 0.5), 60), (toss[0], 130), (between(toss[0], toss[1], 0.5), 95),
+                  (toss[1], 95), (between(toss[1], toss[2], 0.5), 95), (toss[2], 145)]),
+        # Contact, follow-through onto the left foot, recover.
+        ("strike", [(strike[0], 60), (between(strike[0], strike[1], 0.6), 40), (strike[1], 80),
+                    (between(strike[1], strike[2], 0.5), 45), (strike[2], 45), (between(strike[2], ready, 0.5), 40)]),
+        ("load-smash", load(half_aimed, aimed)),
+        ("smash", stroke(  # step in with the left foot, contact high in front, fold over the left leg
+            aimed,
+            F(lean=4, bob=1, feet=((25, 98), (72, 105)), turn=0.4, elbow=(75, 58), hand=(87, 50), paddle=0.8,
+              off=((31, 52), (26, 39))),
+            F(lean=-3, sway=-3, bob=-1, feet=((23, 105), (71, 102)), elbow=(67, 45), hand=(76, 35), paddle=0.9,
+              off=((23, 63), (30, 71))),
+            F(lean=-12, sway=-7, bob=5, feet=((22, 105), (73, 101)), turn=-0.6, elbow=(32, 51), hand=(19, 54),
+              paddle=2.7, across=True, off=((15, 70), (21, 79))),
+            F(lean=-13, sway=-8, bob=9, feet=((22, 105), (72, 102)), turn=-0.7, elbow=(28, 72), hand=(15, 77),
+              paddle=3.4, across=True, off=((15, 69), (9, 61))))),
+        ("load-cut", load(between(ready, high, 0.6), high)),
+        ("cut", stroke(
+            high,
+            F(lean=3, bob=6, feet=((26, 105), (69, 105)), turn=0.2, elbow=(74, 65), hand=(83, 55), paddle=0.9,
+              off=((26, 70), (31, 62))),
+            F(lean=0, bob=7, feet=((25, 105), (70, 105)), elbow=(72, 69), hand=(82, 67), paddle=0.3,
+              off=((23, 69), (24, 60))),
+            F(lean=-3, sway=-2, bob=9, feet=((25, 105), (70, 105)), turn=-0.2, elbow=(66, 77), hand=(69, 88), paddle=-0.4,
+              off=((20, 70), (17, 62))),
+            F(lean=-1, bob=6, feet=((28, 105), (68, 105)), elbow=(68, 73), hand=(74, 68), paddle=0.6,
+              off=((23, 71), (26, 63))))),
+        ("load-cut-backhand", load(between(ready, high_back, 0.6), high_back)),
+        ("cut-backhand", stroke(
+            high_back,
+            F(lean=-2, bob=6, feet=((26, 105), (69, 105)), elbow=(52, 68), hand=(29, 59), paddle=2.5, across=True,
+              off=((23, 70), (19, 68))),
+            F(lean=0, bob=7, feet=((25, 105), (70, 105)), elbow=(51, 71), hand=(27, 69), paddle=2.9, across=True,
+              off=((25, 70), (18, 76))),
+            F(lean=2, sway=1, bob=8, feet=((25, 105), (70, 105)), elbow=(56, 78), hand=(38, 86), paddle=3.6, across=True,
+              off=((26, 71), (17, 76))),
+            F(lean=1, bob=6, feet=((28, 105), (68, 105)), elbow=(62, 76), hand=(56, 73), paddle=2.2, across=True,
+              off=((26, 71), (25, 67))))),
+    ]
+
+
+def player(name, c):
+    frames, durations, tags = [], [], []
+    for tag, pictures in poses():
+        tags.append((tag, len(frames), len(frames) + len(pictures) - 1))
+        for p, ms in pictures:
+            frames.append(player_frame(c, **p))
+            durations.append(ms)
     k = c["k"]
-    save(name, round(120 * k), round(108 * k), ["racket arm (behind)", "body", "racket arm"], frames, durations,
-         [("idle", 0, 3), ("run", 4, 7), ("swing", 8, 12), ("backhand", 13, 17),
-          ("win", 18, 19), ("lose", 20, 20),
-          ("load", 21, 22), ("drive", 23, 27), ("load-backhand", 28, 29), ("drive-backhand", 30, 34),
-          ("serve", 35, 36), ("toss", 37, 39), ("strike", 40, 42), ("load-smash", 43, 44), ("smash", 45, 49)])
+    save(name, round(120 * k), round(108 * k), ["racket arm (behind)", "body", "racket arm"], frames, durations, tags)
 
 
 def table():
