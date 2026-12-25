@@ -44,10 +44,7 @@ export class Drill extends Match {
   }
 
   // Counts good and bad returns; practice never ends.
-  score(side, reason, events) {
-    super.score(side, reason, events);
-    this.winner = null;
-  }
+  judgeGame() {}
 }
 
 export class Feeder {

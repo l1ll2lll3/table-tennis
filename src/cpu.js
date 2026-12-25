@@ -10,7 +10,7 @@ export const LEVELS = {
   // read: how far off its reading of the spin can be. spin: how much spin it puts on serves, 0 to 1.
   // timing, slip: with automatic feet, how far off its timing is (seconds) and how often it misses outright.
   // tempo: how fast the match runs.
-  // bend: how often it plays a sidespin stroke in a rally.
+  // bend: how often it plays a sidespin stroke, or mixes sidespin into a drive, cut or serve.
   // corner: how often it aims away from the opponent instead of down the middle.
   easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1 },
   normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3 },
@@ -18,7 +18,7 @@ export const LEVELS = {
 };
 
 // For watching two computers play: few mistakes, and every kind of shot gets its turn.
-export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, slip: 0.01, tempo: 1.3, variety: true };
+export const SHOWCASE = { reaction: 0.16, speed: 1, miss: 0.04, missSmash: 0.3, corner: 0.5, read: 0.5, spin: 0.7, timing: 0.06, bend: 0.25, slip: 0.01, tempo: 1.3, variety: true };
 
 export class Cpu {
   constructor(side, level, random = Math.random, used = {}) {
@@ -93,14 +93,17 @@ export class Cpu {
     const power = 0.25 + 0.7 * Math.min(1, this.level.spin + this.random() * 0.4);
     if (this.level.variety) {
       // Every kind of serve in turn: the ones used least so far come first.
-      const kinds = ['drive', 'cut', 'smash', 'lob -1', 'lob 1'].flatMap((k) => [`${k}/long`, `${k}/short`]);
-      const [kind, length] = this.leastUsed(kinds).split('/');
+      const mixed = match.auto ? [`drive ${either()}`, `cut ${either()}`] : [];
+      const kinds = ['drive', 'cut', 'smash', 'lob -1', 'lob 1'].flatMap((k) => [`${k}/long`, `${k}/short`])
+        .concat(mixed.map((k) => `${k}/${this.pickAny(['long', 'short'])}`));
+      const [kind, length] = this.leastUsed(kinds, (k) => (mixed.some((m) => k.startsWith(`${m}/`)) ? `mixed ${k[0]}` : k)).split('/');
       const [shot, x] = kind.split(' ');
-      return { x: x ? Number(x) : this.pickSide(match), y: length === 'long' ? this.dir : -this.dir, shot, power };
+      return { x: x ? Number(x) : this.pickSide(match), curve: Number(x ?? 0), y: length === 'long' ? this.dir : -this.dir, shot, power };
     }
     const shot = this.pickAny(['lob', 'drive', 'smash', 'cut']);
     // Short or long, and sidespin to either side.
-    return { x: shot === 'lob' ? either() : this.pickSide(match), y: either(), shot, power };
+    const curve = match.auto && this.random() < this.level.bend * 2 ? either() : 0;
+    return { x: shot === 'lob' ? either() : this.pickSide(match), curve, y: either(), shot, power };
   }
 
   /** Judges the spin, not always correctly, and fits the stroke to it. */
@@ -120,18 +123,19 @@ export class Cpu {
     const x = Math.min(1, Math.max(-1, aim - shift / TUNING.steer));
     this.plan.steer = {
       x,
-      curve: shot === 'side' ? Math.sign(x) || this.pickAny([-1, 1]) : 0,
+      curve: shot === 'side' || (this.bends && (shot === 'drive' || shot === 'cut') && this.random() < this.level.bend)
+        ? Math.sign(x) || this.pickAny([-1, 1]) : 0,
       y: (this.dir * (power - TUNING.power.base)) / TUNING.power.range,
     };
     return { ...this.plan.steer, shot };
   }
 
-  /** The option used least so far. */
-  leastUsed(options) {
-    const count = (o) => this.used[o] ?? 0;
+  /** The option used least so far. Options of one group share a count. */
+  leastUsed(options, group = (o) => o) {
+    const count = (o) => this.used[group(o)] ?? 0;
     const least = Math.min(...options.map(count));
     const pick = this.pickAny(options.filter((o) => count(o) === least));
-    this.used[pick] = count(pick) + 1;
+    this.used[group(pick)] = count(pick) + 1;
     return pick;
   }
 

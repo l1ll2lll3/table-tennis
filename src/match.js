@@ -51,8 +51,9 @@ export const TUNING = {
   power: { base: 0.6, range: 0.35 },
   // Spin put on the ball, 0 to 1, as [least, added at full power]. Plus = topspin, minus = backspin.
   spin: { drive: [0.25, 0.45], lob: [0.05, 0], smash: [0.2, 0], cut: [0, -1], side: [0.1, 0.1] },
-  // Sidespin at full power: of the sidespin stroke, and mixed into a drive or cut.
-  curve: { alone: 0.5, mixed: 0.4 },
+  // Sidespin at full power: of the sidespin stroke, mixed into a drive or cut, and mixed into a serve.
+  // slow: a mixed drive or cut flies this much longer, as part of the swing goes sideways.
+  curve: { alone: 0.5, mixed: 0.3, serve: 0.6, slow: 1.12 },
   // On a serve the lob key gives sidespin and the smash key no spin. servePower: a serve's usual spin.
   serveSpin: { drive: [0.35, 0.6], lob: [0, 0], smash: [0, 0], cut: [0, -1] },
   servePower: 0.85,
@@ -159,8 +160,12 @@ export function intercept(b, side, { bounced = false, isServe = false } = {}) {
 }
 
 export class Match {
-  /** auto: null, or { speed: [near, far], reaction: [near, far] } for automatic feet. */
-  constructor(random = Math.random, rubbers = ['tension', 'tension'], auto = null) {
+  /**
+   * auto: null, or { speed: [near, far], reaction: [near, far] } for automatic feet.
+   * bestOf: 1, 3 or 5 games; more than half of them win the match.
+   */
+  constructor(random = Math.random, rubbers = ['tension', 'tension'], auto = null, bestOf = 1) {
+    this.bestOf = bestOf;
     this.random = random;
     this.auto = auto;
     this.clock = 0;
@@ -169,7 +174,10 @@ export class Match {
   }
 
   reset() {
-    this.scores = [0, 0];
+    this.scores = [0, 0]; // points in this game
+    this.games = [0, 0]; // games won
+    this.history = []; // final scores of the games so far
+    this.gameWinner = null; // set from the last point of a game until the next game starts
     this.firstServer = this.random() < 0.5 ? 0 : 1;
     this.winner = null;
     this.carry = 0;
@@ -221,7 +229,7 @@ export class Match {
   /**
    * inputs: [{ x, y, shot }, ...]. x and y are the direction held, -1 to 1, y plus = up the screen.
    * power (optional) sets the spin of a serve and, with automatic feet, the strength of a stroke.
-   * curve (optional, only with automatic feet): -1 or 1 bends a stroke to the left or right.
+   * curve (optional, only with automatic feet): -1 or 1 bends a stroke or serve to the left or right.
    * shot is 'drive', 'lob', 'smash', 'cut' or 'side' (a rally stroke only) on the frame its key is pressed, otherwise null.
    */
   update(dt, inputs) {
@@ -283,6 +291,12 @@ export class Match {
           this.phase = 'over';
           events.push({ type: 'over', side: this.winner });
         } else {
+          if (this.gameWinner !== null) {
+            // Whoever received first in one game serves first in the next.
+            this.gameWinner = null;
+            this.scores = [0, 0];
+            this.firstServer = 1 - this.firstServer;
+          }
           this.startPoint();
         }
       }
@@ -390,6 +404,8 @@ export class Match {
       // Curves toward the side held, or to the server's right.
       b.side = (Math.sign(input.x) || dirOf(p.side))
         * Math.min(TUNING.maxSpin.side, power * response(rubber, power).spin);
+    } else if (this.auto && input.curve && (p.shot === 'drive' || p.shot === 'cut')) {
+      b.side = input.curve * TUNING.curve.serve * power * response(rubber, power).spin;
     }
     const dir = dirOf(p.side);
     setSpinVector(b, dir);
@@ -444,7 +460,8 @@ export class Match {
     this.lastContact = { ...was, shot: p.shot, top: b.top, side: b.side };
     const passive = p.shot === 'cut' || p.shot === 'lob';
     const lift = b.cut && (p.shot === 'drive' || p.shot === 'side') ? TUNING.liftTime : 1;
-    const time = shot.time * lift * Math.max(0.85, 1 - this.rally * 0.01)
+    const bent = q && input.curve && p.shot !== 'side' ? TUNING.curve.slow : 1;
+    const time = shot.time * bent * lift * Math.max(0.85, 1 - this.rally * 0.01)
       * (p.shot === 'drive' ? 1.12 - 0.2 * power : 1) * (1 + was.pop * (passive ? misread.floatTime : 0))
       / response(rubber, power).speed * (q ? q.time : 1);
     this.setSpin(p.shot, TUNING.spin[p.shot], power, rubber);
@@ -547,8 +564,18 @@ export class Match {
     this.canReturn = null;
     this.phase = 'point';
     this.pause = 1.5;
-    const [mine, theirs] = [this.scores[side], this.scores[1 - side]];
-    if (mine >= TUNING.winScore && mine - theirs >= 2) this.winner = side;
     events.push({ type: 'point', side, reason, rally: this.rally });
+    this.judgeGame(side, events);
+  }
+
+  judgeGame(side, events) {
+    const [mine, theirs] = [this.scores[side], this.scores[1 - side]];
+    if (mine < TUNING.winScore || mine - theirs < 2) return;
+    this.gameWinner = side;
+    this.games[side] += 1;
+    this.history.push([...this.scores]);
+    if (this.games[side] > this.bestOf / 2) this.winner = side;
+    else this.pause = 3; // time to look at the score
+    events.push({ type: 'game', side });
   }
 }
