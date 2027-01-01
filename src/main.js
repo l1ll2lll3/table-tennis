@@ -473,7 +473,7 @@ class GameScene extends Phaser.Scene {
     this.shotTexts = COLORS.map((color) => this.label(0, 0, 10, color).setAlpha(0).setDepth(8));
     this.featureTexts = FEATURES.map((list, side) => list.map(([name], n) => (
       this.label(side ? 446 : 32, 92 + n * 9, 6.5, '#ffffff').setText(name))));
-    this.guideOn = true;
+    this.guideOn = !document.documentElement.classList.contains('touch'); // the buttons are there
     this.guideBack = this.add.graphics().setDepth(1.4);
     // Behind the players and the table, so it never hides the ball.
     this.guides = [4, 412].map((x) => ({

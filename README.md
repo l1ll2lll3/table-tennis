@@ -1,6 +1,8 @@
 # 도트 탁구
 
-**바로 하기:** https://l1ll2lll3.github.io/table-tennis/ (키보드 필요) · 3D판: https://l1ll2lll3.github.io/table-tennis-3d/
+**바로 하기:** https://l1ll2lll3.github.io/table-tennis/ · 3D판: https://l1ll2lll3.github.io/table-tennis-3d/
+
+**휴대폰:** 가로로 돌리면 화면 조작판이 나옵니다. 왼쪽 패드를 누르고 있다가 떼면 치고, 오른쪽 버튼이 스매시(메뉴에서는 확인)와 로브입니다.
 
 혼자서는 컴퓨터와, 둘이서는 한 키보드로 하는 탁구 게임 (Phaser 3 + Aseprite).
 

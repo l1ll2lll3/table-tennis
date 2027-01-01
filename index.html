@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
   <title>도트 탁구</title>
   <link rel="icon" href="assets/ball.png">
   <style>
@@ -12,6 +12,13 @@
 </head>
 <body>
   <div id="game"></div>
+  <script>
+    window.TOUCH_EXTRA = [
+      ['Digit1', '1 단판'], ['Digit3', '3판'], ['Digit5', '5판'], ['KeyW', 'W'], ['KeyS', 'S'], ['KeyN', 'N 새로'], ['KeyT', 'T'], ['KeyR', 'R 맡기기'], ['KeyK', 'K 안내'],
+      ['Digit2', '2'], ['Digit4', '4'], ['Digit6', '6'], ['Digit7', '7'], ['Digit8', '8'], ['Digit9', '9'], ['Digit0', '0'],
+    ];
+  </script>
+  <script src="src/touch.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
   <script type="module" src="src/main.js"></script>
 </body>
