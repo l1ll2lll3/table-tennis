@@ -1,5 +1,7 @@
 # 도트 탁구
 
+**바로 하기:** https://l1ll2lll3.github.io/table-tennis/ (키보드 필요) · 3D판: https://l1ll2lll3.github.io/table-tennis-3d/
+
 혼자서는 컴퓨터와, 둘이서는 한 키보드로 하는 탁구 게임 (Phaser 3 + Aseprite).
 
 ## 실행
