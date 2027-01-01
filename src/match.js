@@ -50,6 +50,7 @@ export const TUNING = {
     drive: { time: 0.62, depth: 0.72 },
     smash: { time: 0.32, depth: 0.8 }, // by far the fastest; a low one takes longer, see strike()
     cut: { time: 0.8, depth: 0.64 },
+    stop: { time: 0.72, depth: 0.38 }, // a cut that stays just behind the net, see strike()
     side: { time: 0.76, depth: 0.7 },
     flick: { time: 0.44, depth: 0.76 }, // the chiquita; takes longer over a low ball, see strike()
   },
@@ -196,9 +197,11 @@ export class Match {
   /**
    * auto: null, or { speed: [near, far], reaction: [near, far] } for automatic feet.
    * bestOf: 1, 3 or 5 games; more than half of them win the match.
+   * every: all of them are played, even when it is already decided, as in the groups of a tournament.
    */
-  constructor(random = Math.random, rubbers = ['tension', 'tension'], auto = null, bestOf = 1) {
+  constructor(random = Math.random, rubbers = ['tension', 'tension'], auto = null, bestOf = 1, every = false) {
     this.bestOf = bestOf;
+    this.every = every;
     this.random = random;
     this.auto = auto;
     this.clock = 0;
@@ -264,6 +267,7 @@ export class Match {
    * inputs: [{ x, y, shot }, ...]. x and y are the direction held, -1 to 1, y plus = up the screen.
    * power (optional) sets the spin of a serve and, with automatic feet, the strength of a stroke.
    * curve (optional, only with automatic feet): -1 or 1 bends a stroke or serve to the left or right.
+   * short (optional): a cut that stays just behind the net.
    * shot is 'drive', 'lob', 'smash', 'cut', 'side' (a rally stroke only) or 'flick' (see canFlick) on the frame its key is pressed, otherwise null.
    */
   update(dt, inputs) {
@@ -370,7 +374,7 @@ export class Match {
     // Forehand unless the backhand is clearly nearer. The choice stays once it is made.
     const across = (spot.x - p.x) * dir;
     // A high ball is worth running around the backhand for: it can be smashed.
-    const high = spot.z - TABLE.z > TUNING.smashHeight + 2;
+    const high = this.isHigh(spot);
     // A short low ball is met in front of the body with the backhand, ready for a chiquita.
     const short = high ? null : this.flickSpot(side, bounced);
     const hand = p.meet?.hand ?? (across > (high ? -35 : short ? TUNING.lean.across : -8) ? 1 : -1);
@@ -402,11 +406,21 @@ export class Match {
     return this.rally === 0 || this.ball.cut ? shortSpot(this.ball, side, bounced) : null;
   }
 
+  /** Is a ball met here high enough for a smash? */
+  isHigh(meet) {
+    return meet.z - TABLE.z > TUNING.smashHeight + 2;
+  }
+
+  /** How much more time than usual this player has to hit the ball well; 1 = usual. Practice changes it. */
+  easeOf() {
+    return 1;
+  }
+
   /** Automatic feet: is there still time for a chiquita? */
   canFlick(side) {
     const { flick, late } = TUNING.timing;
     const spot = this.canReturn === side ? this.players[side].meet?.flick : null;
-    return Boolean(spot) && this.clock <= spot.at + late * flick;
+    return Boolean(spot) && this.clock <= spot.at + late * flick * this.easeOf(this.players[side], 'flick');
   }
 
   /** Automatic feet: once the swing meets the ball, how well was it timed? null = no contact now. */
@@ -414,12 +428,13 @@ export class Match {
     if (this.canReturn !== p.side || p.pressedAt === null || p.hasHit) return null;
     const { perfect, good, late, lead, hold } = TUNING.timing;
     const flick = p.shot === 'flick';
+    const ease = this.easeOf(p, p.shot) * (flick ? TUNING.timing.flick : 1);
     const { at } = flick ? p.meet.flick : p.meet;
     if (this.clock < Math.max(p.pressedAt + lead, at - hold)) return null;
     const error = p.pressedAt - at;
     const gap = Math.abs(this.ball.x - p.x);
-    if (error > late * (flick ? TUNING.timing.flick : 1) || gap > TUNING.feet.reach) return null;
-    const size = Math.abs(error) / (flick ? TUNING.timing.flick : 1);
+    if (error > late * ease || gap > TUNING.feet.reach) return null;
+    const size = Math.abs(error) / ease;
     let grade = size <= perfect ? 'perfect' : size <= good ? 'good' : 'off';
     const stretched = gap > TUNING.feet.stretch;
     if (stretched) grade = grade === 'perfect' ? 'good' : 'off';
@@ -504,7 +519,7 @@ export class Match {
     const q = timed && QUALITY[timed.grade];
     const steer = q ? q.steer : TUNING.steer;
     const hand = p.shot === 'flick' || (b.x - p.x) * dir < 0 ? -1 : 1;
-    const shot = shots[p.shot];
+    const shot = shots[p.shot === 'cut' && input.short ? 'stop' : p.shot];
     const tooLow = p.shot === 'smash' && b.z - TABLE.z < TUNING.smashHeight;
     // Rallies slowly speed up. Hitting far in front sends the ball long, hitting late leaves it short.
     const { misread } = TUNING;
@@ -639,7 +654,7 @@ export class Match {
     this.gameWinner = side;
     this.games[side] += 1;
     this.history.push([...this.scores]);
-    if (this.games[side] > this.bestOf / 2) this.winner = side;
+    if (this.every ? this.history.length === this.bestOf : this.games[side] > this.bestOf / 2) this.winner = this.games[0] > this.games[1] ? 0 : 1;
     else this.pause = 3; // time to look at the score
     events.push({ type: 'game', side });
   }

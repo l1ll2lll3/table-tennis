@@ -14,6 +14,7 @@ export const LEVELS = {
   // corner: how often it aims away from the opponent instead of down the middle.
   // plan: how often it serves with the next attack already in mind.
   // flick: how often it leans in and takes a short ball with a chiquita.
+  // latest (optional): it swings at least this late instead of not at all.
   easy: { name: '쉬움', reaction: 0.32, speed: 0.72, miss: 0.16, missSmash: 0.7, smash: 0.1, lob: 0.35, cut: 0.1, corner: 0.15, read: 1.1, spin: 0.2, timing: 0.1, bend: 0.05, slip: 0.05, tempo: 1.1, plan: 0.2, flick: 0.05 },
   normal: { name: '보통', reaction: 0.25, speed: 0.86, miss: 0.07, missSmash: 0.45, smash: 0.35, lob: 0.18, cut: 0.22, corner: 0.45, read: 0.75, spin: 0.55, timing: 0.072, bend: 0.1, slip: 0.02, tempo: 1.3, plan: 0.55, flick: 0.3 },
   hard: { name: '어려움', reaction: 0.16, speed: 1, miss: 0.03, missSmash: 0.2, smash: 0.75, lob: 0.1, cut: 0.25, corner: 0.8, read: 0.45, spin: 0.9, timing: 0.045, bend: 0.14, slip: 0.01, tempo: 1.45, plan: 0.9, flick: 0.6 },
@@ -93,17 +94,22 @@ export class Cpu {
       return idle;
     }
     if (this.plan === null) {
-      const { timing, slip } = this.level;
+      const { slip } = this.level;
       // Hard hits are harder to time.
-      const spread = timing * (match.ball.pace > 430 ? 1.5 : 1);
+      const spread = this.timingOf(match) * (match.ball.pace > 430 ? 1.5 : 1);
       const bell = (this.random() + this.random() + this.random() + this.random() - 2) * 1.73; // about -3 to 3
-      this.plan = { error: this.random() < slip ? 0.3 : bell * spread, steer: null };
+      this.plan = { error: this.random() < slip ? 0.3 : Math.min(bell * spread, this.level.latest ?? 1), steer: null };
     }
     const { plan } = this;
     if (plan.steer !== null) return { ...plan.steer, shot: null };
     const { meet } = match.players[this.side];
     if (match.clock < (this.lean ? meet.flick : meet).at + plan.error) return idle;
     return this.play(match);
+  }
+
+  /** How far off the timing of the next stroke can be, in seconds. */
+  timingOf() {
+    return this.level.timing;
   }
 
   /** Decides on the serve and what should follow it before the ball leaves the hand. */

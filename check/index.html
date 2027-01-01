@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>탁구 자동 점검</title>
+  <link rel="icon" href="../assets/ball.png">
+  <style>
+    body { margin: 0 auto; max-width: 860px; padding: 24px 20px 60px; background: #1a1c2c; color: #e8ecf4; font: 15px/1.6 system-ui, "Malgun Gothic", sans-serif; }
+    h1 { font-size: 24px; margin: 0; } h2 { font-size: 18px; margin: 32px 0 8px; }
+    p { margin: 4px 0 12px; color: #c0cbdc; }
+    button { font: inherit; padding: 8px 18px; border: 0; border-radius: 6px; background: #ffe478; color: #1a1c2c; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .wide { overflow-x: auto; }
+    table { border-collapse: collapse; margin: 8px 0; width: 100%; }
+    th, td { padding: 5px 10px; text-align: right; border-bottom: 1px solid #3a4466; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: #c0cbdc; font-weight: normal; }
+    li { margin: 3px 0; } ul { list-style: none; padding: 0; }
+    .ok::before { content: "통과 "; color: #6dff8b; } .bad::before { content: "확인 필요 "; color: #ff8a80; }
+  </style>
+</head>
+<body>
+  <h1>탁구 자동 점검</h1>
+  <p>가상 사람이 게임과 같은 규칙으로 연습하고 시합합니다. 저장된 선수는 건드리지 않습니다. 2분쯤 걸리고, 게임을 고치지 않았다면 늘 같은 결과가 나옵니다.</p>
+  <button id="run">점검 시작</button> <span id="progress"></span>
+  <div id="out"></div>
+  <script type="module" src="page.js"></script>
+</body>
+</html>

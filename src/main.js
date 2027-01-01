@@ -1,10 +1,13 @@
+import { Bout, TARGETS } from './bout.js';
+import { BoutScreen } from './bout-screen.js';
+import { ClubScreen } from './club-screen.js';
 import { Cpu, LEVELS, RITUAL, SHOWCASE } from './cpu.js';
 import { Drill, Feeder, LESSONS } from './drill.js';
 import { Gym } from './gym.js';
 import { Match, RUBBERS, TABLE, TUNING, dirOf } from './match.js';
 import { landing, overTable } from './physics.js';
-import { BALLS, Coach, Practice, TARGET, Trainee, finishNow } from './practice.js';
-import { ROUND_NAMES, Tournament } from './tournament.js';
+import { Practice, SETS } from './practice.js';
+import { Tournament, groupName, roundName } from './tournament.js';
 import { VIEW, floorDepth, project } from './view.js';
 
 const Phaser = window.Phaser;
@@ -41,6 +44,7 @@ const MODES = [
 ];
 // Games per match, chosen in the menu with these number keys.
 const FORMATS = { 1: '단판', 3: '3판 2선승', 5: '5판 3선승' };
+const formatName = ({ bestOf, every }) => (every ? `${bestOf}판 모두` : FORMATS[bestOf]);
 const LEVEL_NAMES = Object.fromEntries(Object.entries(LEVELS).map(([key, { name }]) => [key, name]));
 const CUP_SAVE = 'table-tennis-cup';
 const COLORS = ['#ff8a80', '#8ec5ff'];
@@ -90,10 +94,11 @@ const FEATURES = [
     ...Object.entries(RUBBERS).map(([key, { name }]) => [`${name} 러버`, (e) => e.rubber === key]),
   ],
 ];
+const BOUT_TEMPO = { normal: 1.35, fast: 3.4 }; // fast: while Space is held
 const AUTO_RESTART = 4; // seconds until the next automatic match
 const REASONS = {
   net: '네트!', out: '아웃!', double: '투 바운드!', missed: '받지 못했어요!', serve: '서브 실수!',
-  good: '성공!', high: '공이 떴어요!', weak: '넘어갔지만 약해요', off: '과녁을 벗어났어요', stretch: '겨우 닿았어요',
+  held: '떼지 않았어요!', good: '성공!', high: '공이 떴어요!', weak: '넘어갔지만 약해요', partner: '동료가 놓쳤어요',
 };
 const SERVES = { drive: '탑스핀', cut: '커트', lob: '횡회전', smash: '무회전' };
 const MIXED_SERVES = { drive: '횡상회전', cut: '횡하회전' }; // topspin or cut with sidespin
@@ -421,7 +426,10 @@ class GameScene extends Phaser.Scene {
     this.cup = null; // the tournament under way, also while the menu is open
     this.cupOpen = false; // its table is on screen
     this.names = NAMES;
-    this.training = null; // the practice under way, one of PRACTICES
+    this.training = null; // a practice is under way
+    this.bout = false; // a match of the trained player is under way
+    this.event = null; // ... which counts for the league or a tournament: { where, rival, format, stage }
+    this.fast = false;
     // What is drawn of each player: see follow() and pose().
     this.views = [0, 1].map(() => ({ x: null, y: null, speed: 0, running: false, load: null, shift: 0, depth: 0, hold: 0 }));
     this.rubbers = ['tension', 'tension'];
@@ -480,12 +488,16 @@ class GameScene extends Phaser.Scene {
     this.createTitle();
     this.createCup();
     this.gym = new Gym(this);
+    this.boutScreen = new BoutScreen(this);
+    this.club = new ClubScreen(this, this.gym);
   }
 
   /** What to show on one side during play: { title, rows, note }, or null. */
   guideFor(side) {
     const { match } = this;
-    if (!this.started || !this.guideOn || this.auto || this.training) return null;
+    if (!this.started || !this.guideOn || this.auto) return null;
+    if (this.training) return match.guide(side);
+    if (this.bout) return this.boutGuide(side);
     const timing = Boolean(match.auto);
     if (side === 0) {
       const serving = match.server === 0 && (match.phase === 'serve' || match.phase === 'toss');
@@ -499,6 +511,12 @@ class GameScene extends Phaser.Scene {
     }
     const serving = match.server === 1 && (match.phase === 'serve' || match.phase === 'toss');
     return { title: serving ? '서브' : '타법', rows: GUIDE_MANUAL[1].map((r) => [r[0], r[1], r[serving ? 3 : 2]]), note: '' };
+  }
+
+  boutGuide(side) {
+    if (side) return { title: '도움말', rows: [[CHARGE_KEYS.smash, 'Space', '빨리 보기'], [[], 'P', '일시정지'], [[], 'Esc', '그만두기']], note: '' };
+    const { key, name } = TARGETS[this.match.athletes[0].target];
+    return this.match.choosing ? null : { title: '노리는 곳', rows: [[[], key, name]], note: '' };
   }
 
   drawGuide() {
@@ -577,7 +595,7 @@ class GameScene extends Phaser.Scene {
     }
     const timing = this.timingMode;
     this.feetText.setText([
-      drill ? '' : cup ? '예선 조별 리그 3판 2선승 · 본선 5판 3선승' : `1 3 5  경기: ${FORMATS[this.bestOf]}`,
+      drill ? '' : cup ? '예선 조별 리그 3판 모두 · 본선 5판 3선승' : `1 3 5  경기: ${FORMATS[this.bestOf]}`,
       cpus[0] || (!level && !drill) ? '' : `T  발: ${timing ? '자동 (타이밍에 집중)' : '직접 움직이기'}`,
     ].filter(Boolean).join('   ·   '));
     this.helpText.setText(timing
@@ -616,10 +634,10 @@ class GameScene extends Phaser.Scene {
     this.feetText.setText('초보 선수를 키웁니다');
     this.rubberMenu.forEach((text) => text.setText(''));
     this.leftName.setText('연습');
-    this.leftKeys.setText('일주일에 세 번\n드라이브 · 커트 · 스매시\n서브 · 치키타\n스텝 · 달리기 중에서 고릅니다');
+    this.leftKeys.setText('일주일에 세 번\n동료와 같은 공을 이어 치고\n서브를 넣고 바로 공격합니다\n한 번에 1~2분 걸립니다');
     this.rightName.setText('실력');
-    this.rightKeys.setText('선수가 직접 공을 치고\n성공할수록 더 늡니다\n지치면 실수가 늘고\n실력이 덜 늡니다');
-    this.helpText.setText('조종하지 않아도 됩니다. 무엇을 연습할지 고르고 지켜보세요.\n실력은 이 브라우저에 저장됩니다.');
+    this.rightKeys.setText('잘 칠수록 더 늡니다\n늘면 타이밍이 넉넉해지고\n발이 빨라집니다\n지치면 반대가 됩니다');
+    this.helpText.setText('Space를 누르고 있으면 무릎을 굽히고 힘을 모읍니다. 고리가 공만큼 작아질 때 떼면 칩니다.\n실력은 이 브라우저에 저장됩니다.');
     this.serveText.setText('');
   }
 
@@ -670,17 +688,17 @@ class GameScene extends Phaser.Scene {
     const name = (id) => (id === 0 ? '★나' : data.players[id].name);
     cupTexts.stage.setText(cup.out ? `결과: ${cup.out}` : next.stage);
     cupTexts.groups.forEach((text, n) => text.setText([
-      `${'ABCD'[n]}조 (3판 2선승)`,
+      `${groupName(n)} (3판 모두)`,
       ...cup.standings(n).map((r, k) => `${k + 1}. ${name(r.id)}  ${r.won}승 ${r.lost}패 (${r.games.join('-')})`),
     ].join('\n')));
     cupTexts.rounds.forEach((text, n) => {
       const round = data.rounds[n];
       const lines = round ? round.map((m) => `${name(m.a)}  ${m.games ? m.games.join(' : ') : '대'}  ${name(m.b)}`)
         : [n === 0 ? '각 조 1, 2위가 올라갑니다' : '-'];
-      text.setText([`${ROUND_NAMES[n]} (5판 3선승)`, ...lines].join('\n'));
+      text.setText([`${roundName(4 >> n)} (5판 3선승)`, ...lines].join('\n'));
     });
     cupTexts.next.setText(next
-      ? `다음 상대: ${next.opponent.name} (${LEVEL_NAMES[next.opponent.level]} · ${RUBBERS[next.opponent.rubber].name} 러버) · ${FORMATS[next.bestOf]}`
+      ? `다음 상대: ${next.opponent.name} (${LEVEL_NAMES[next.opponent.level]} · ${RUBBERS[next.opponent.rubber].name} 러버) · ${formatName(next)}`
       : cup.out === '우승!' ? '축하합니다! 대회에서 우승했습니다.' : '대회가 끝났습니다.');
     cupTexts.keys.setText(next ? 'Space 또는 Enter로 경기 시작 · N 새 대회 · Esc 메뉴' : 'Space 또는 Enter로 새 대회 · Esc 메뉴');
   }
@@ -690,32 +708,93 @@ class GameScene extends Phaser.Scene {
     this.openMenu();
     this.title.forEach((o) => o.setVisible(false));
     this.gym.show(result);
+    this.event = null;
   }
 
-  startPractice(practice) {
-    const { key } = practice;
-    const level = this.gym.career.levelFor(key);
+  /** The league or the tournament of the trained player. */
+  openClub(where, result = null) {
+    this.openMenu();
+    this.title.forEach((o) => o.setVisible(false));
+    this.club.show(where, result);
+  }
+
+  /** A match of the trained player is over. */
+  finishBout() {
+    if (!this.event) this.openGym(this.gym.finish('bout', this.match));
+    else this.openClub(this.event.where, this.club.finishMatch(this.event.where, this.match));
+  }
+
+  leaveBout() {
+    if (this.event) this.openClub(this.event.where);
+    else this.openGym();
+  }
+
+  /** choice: what the gym screen returned, { stroke, partner, ... } for Practice. */
+  startPractice(choice) {
     this.gym.close();
-    this.training = practice;
-    this.match = new Practice(key, level);
-    this.cpus = [new Trainee(key, level), new Coach()];
-    this.names = ['나', '코치'];
+    this.training = true;
+    this.match = new Practice(choice);
+    this.cpus = [null, null];
+    this.names = ['나', choice.partner.name];
     this.stage = '';
     this.freeze = 0;
-    this.tempo = level.tempo;
-    for (const s of this.sprites) s.anims.timeScale = this.tempo;
+    this.charge.reset();
     this.message.setText('');
     this.started = true;
   }
 
+  /** Both players side by side, before a match of the trained player. */
+  openBout(event = null) {
+    const { career } = this.gym;
+    this.event = event;
+    this.gym.close();
+    this.club.close();
+    this.boutScreen.show(career.entrant, career.data.bouts.beaten, event && { ...event, format: formatName(event.format) });
+  }
+
+  startBout(rival) {
+    const me = this.boutScreen.me;
+    this.boutScreen.close();
+    this.boutScreen.target = 'fore';
+    this.bout = true;
+    this.fast = false;
+    this.match = new Bout(me, rival, this.event?.format);
+    this.cpus = this.match.athletes;
+    this.names = ['나', rival.name];
+    this.stage = '';
+    this.freeze = 0;
+    this.charge.reset();
+    this.message.setText('');
+    this.paused = false;
+    this.started = true;
+  }
+
+  /** One frame of it: waits for a choice, then plays on. */
+  runBout(dt, pressed, go) {
+    const { match } = this;
+    if (match.choosing) {
+      this.fast = false;
+      if (this.boutScreen.choose(match, pressed, go)) this.message.setText('');
+      if (match.phase === 'over') this.handle({ type: 'over', side: match.winner }); // left to the player
+      return;
+    }
+    // The press that picked the target does not count: it has to be let go first.
+    if (go) this.fast = true;
+    if (!CHARGE_KEYS.smash.some((c) => this.controls.held.has(c))) this.fast = false;
+    this.tempo = this.fast ? BOUT_TEMPO.fast : BOUT_TEMPO.normal;
+    for (const s of this.sprites) s.anims.timeScale = this.tempo;
+    for (const e of match.play(dt * this.tempo)) this.handle(e);
+  }
+
   /** What is going on in a practice. */
   practiceLine() {
-    const { match, training } = this;
-    const count = match.noBall ? '' : ` ${Math.min(BALLS, match.results.length + 1)}/${BALLS} · 성공 : 실패`;
-    return `${training.name}${count} · Space 결과 바로 보기 · Esc 그만두기`;
+    const { match } = this;
+    const now = match.stage === 'rally' ? `${match.stroke.name} 이어 치기` : `서브 후 공격 ${Math.min(SETS, match.results.length + 1)}/${SETS} · 성공 : 실패`;
+    return `${now} · Esc 그만두기`;
   }
 
   startMatch() {
+    this.bout = false;
     const { drill, cup } = MODES[this.mode];
     const next = cup ? this.cup.next : null;
     const cpus = next ? [null, { ...LEVELS[next.opponent.level], ...next.opponent.style }] : MODES[this.mode].cpus;
@@ -737,7 +816,7 @@ class GameScene extends Phaser.Scene {
     this.seen = new Set();
     for (const text of this.featureTexts.flat()) text.setAlpha(0.45).setColor('#ffffff');
     for (const s of this.sprites) s.anims.timeScale = this.tempo;
-    this.match = drill ? new Drill(Math.random, rubbers, auto) : new Match(Math.random, rubbers, auto, bestOf);
+    this.match = drill ? new Drill(Math.random, rubbers, auto) : new Match(Math.random, rubbers, auto, bestOf, Boolean(next?.every));
     this.lastPoint = null;
     this.paused = false;
     this.started = true;
@@ -757,7 +836,7 @@ class GameScene extends Phaser.Scene {
   }
 
   get auto() {
-    return this.started && this.cpus[0] !== null && !this.training;
+    return this.started && this.cpus[0] !== null && !this.training && !this.bout;
   }
 
   openMenu() {
@@ -765,7 +844,10 @@ class GameScene extends Phaser.Scene {
     this.paused = false;
     this.drill = false;
     this.training = null;
+    this.bout = false;
     this.gym.close();
+    this.boutScreen.close();
+    this.club.close();
     this.match = new Match();
     this.message.setText('');
     this.cupOpen = false;
@@ -778,10 +860,22 @@ class GameScene extends Phaser.Scene {
     const go = this.controls.read(SOLO_KEYS).shot !== null;
     if (pressed.has('KeyK')) this.guideOn = !this.guideOn;
     if (pressed.has('KeyM')) this.sound.mute = !this.sound.mute;
+    if (this.gym.open || this.club.where) this.club.work();
     if (this.gym.open) {
       const next = this.gym.update(pressed, go);
       if (next === 'menu') this.openMenu();
+      else if (next === 'bout') this.openBout();
+      else if (next === 'league' || next === 'open') this.openClub(next);
       else if (next) this.startPractice(next);
+    } else if (this.boutScreen.open) {
+      const next = this.boutScreen.update(pressed, go);
+      if (next === 'back') this.leaveBout();
+      else if (next) this.startBout(next);
+    } else if (this.club.where) {
+      const { where, result } = this.club;
+      const next = this.club.update(pressed, go);
+      if (next === 'back') this.openGym(result?.day);
+      else if (next) this.openBout({ where, ...next });
     } else if (this.cupOpen) {
       if (pressed.has('Escape')) this.openMenu();
       else if (go && this.cup.out) this.openCup(true);
@@ -817,12 +911,16 @@ class GameScene extends Phaser.Scene {
       }
       if (go) this.begin();
     } else if (pressed.has('Escape')) {
-      if (this.training) this.openGym(); // given up, so it does not count
+      // Given up, it does not count. A finished match does.
+      if (this.bout && this.match.phase === 'over') this.finishBout();
+      else if (this.bout) this.leaveBout();
+      else if (this.training) this.openGym();
       else if (this.stage) this.openCup();
       else this.openMenu();
     } else if (this.match.phase === 'over') {
       this.overTime += delta / 1000;
-      if (go || (this.auto && this.overTime > AUTO_RESTART)) this.begin();
+      if (go && this.bout) this.finishBout();
+      else if (go || (this.auto && this.overTime > AUTO_RESTART)) this.begin();
     } else {
       if (pressed.has('KeyP')) {
         this.paused = !this.paused;
@@ -835,17 +933,23 @@ class GameScene extends Phaser.Scene {
       }
       if (this.freeze > 0) {
         this.freeze -= delta / 1000;
+      } else if (this.bout) {
+        if (!this.paused) this.runBout(Math.min(delta / 1000, 0.1), pressed, go);
       } else if (!this.paused) {
+        if (this.training) {
+          this.tempo = this.match.tempo;
+          // The knees bend as slowly as the strength gathers.
+          this.sprites.forEach((s, side) => { s.anims.timeScale = this.tempo * (side === 0 && s.anims.getName().startsWith('load') ? 0.35 : 1); });
+        }
         const dt = Math.min(delta / 1000, 0.1) * this.tempo;
         const solo = this.cpus[1] !== null;
-        const inputs = this.cpus.map((cpu, side) => (
+        const inputs = this.training ? this.match.read(pressed, this.controls.held) : this.cpus.map((cpu, side) => (
           cpu ? cpu.think(this.match, dt)
             : this.match.auto ? this.charge.read(this.match) : this.controls.read(solo ? SOLO_KEYS : KEYS[side])));
         for (const e of this.match.update(dt, inputs)) this.handle(e);
       }
       if (this.training) {
-        if (go) finishNow(this.match, this.cpus); // seen enough
-        if (this.match.phase === 'over') this.openGym(this.gym.finish(this.training.key, this.match.results));
+        if (this.match.phase === 'over') this.openGym(this.gym.finish('play', this.match));
       }
     }
     pressed.clear();
@@ -880,13 +984,18 @@ class GameScene extends Phaser.Scene {
       this.knock('net', 0.8);
     } else if (e.type === 'point') {
       this.lastPoint = spinReason(e.reason, this.match.lastContact);
-      this.message.setText(this.drill || this.training ? REASONS[e.reason] : `${REASONS[e.reason]} ${this.names[e.side]} 득점`).setColor(COLORS[e.side]);
+      const kept = this.training && this.match.stage === 'rally' ? ` ${this.match.broke}번 이었어요` : '';
+      this.message.setText(this.drill || this.training ? REASONS[e.reason] + kept : `${REASONS[e.reason]} ${this.names[e.side]} 득점`).setColor(COLORS[e.side]);
       if (this.auto && (this.match.scores[0] + this.match.scores[1]) % RUBBER_SWAP === 0 && this.match.winner === null) {
         this.match.rubbers = this.match.rubbers.map((key) => this.nextRubber(key));
         this.lastPoint = '두 선수가 러버를 바꿉니다';
       }
       this.bell(659, 0.25, 0.15);
       this.bell(988, 0.4, 0.27);
+    } else if (e.type === 'early') {
+      this.floatText(0, '너무 일찍 뗐어요', this.sprites[0].x, this.sprites[0].y - 105);
+    } else if (e.type === 'stage') {
+      this.message.setText('좋아요, 이제 서브 후 공격!').setColor('#ffe478');
     } else if (e.type === 'game') {
       const { history, winner } = this.match;
       this.message.setText(`${history.length}게임 ${this.names[e.side]} 승 ${history.at(-1).join(' : ')}`).setColor(COLORS[e.side]);
@@ -904,8 +1013,8 @@ class GameScene extends Phaser.Scene {
 
   /** Every game so far, as in "11:7 · 9:11 (3판 2선승)". */
   bestOfLine() {
-    const { history, bestOf } = this.match;
-    return `${history.map((s) => s.join(':')).join(' · ')} (${FORMATS[bestOf]})`;
+    const { history } = this.match;
+    return `${history.map((s) => s.join(':')).join(' · ')} (${formatName(this.match)})`;
   }
 
   /** Ticks off what the automatic match has shown. */
@@ -919,10 +1028,16 @@ class GameScene extends Phaser.Scene {
   }
 
   showShot(e, at) {
-    const text = this.shotTexts[e.side];
-    this.tweens.killTweensOf(text);
     const name = e.shot === 'serve' ? serveName(e) : shotName(e);
-    text.setText(e.shot === 'smash' || e.shot === 'serve' ? (TIMINGS[e.timing] ?? '') + name : (TIMINGS[e.timing] ?? '') + strength(e.power) + name).setPosition(e.side ? this.sprites[1].x + 62 : at.x, at.y - (e.side ? 0 : 14)).setAlpha(1);
+    const force = e.shot === 'smash' || e.shot === 'serve' ? '' : strength(e.power);
+    this.floatText(e.side, (TIMINGS[e.timing] ?? '') + force + name, e.side ? this.sprites[1].x + 62 : at.x, at.y - (e.side ? 0 : 14));
+  }
+
+  /** Words beside a player that rise and fade. */
+  floatText(side, words, x, y) {
+    const text = this.shotTexts[side];
+    this.tweens.killTweensOf(text);
+    text.setText(words).setPosition(x, y).setAlpha(1);
     this.tweens.add({ targets: text, y: text.y - 12, alpha: 0, delay: 350, duration: 350 });
   }
 
@@ -994,6 +1109,7 @@ class GameScene extends Phaser.Scene {
     if (!flick || match.clock < Math.max(p.meet.from, flick.at - LEAN)) return false;
     if (p.pressedAt !== null) return p.shot === 'flick';
     if (this.cpus[side]) return this.cpus[side].lean === true;
+    if (this.training) return side === 0 && match.ready && match.clock <= flick.at + TUNING.timing.good;
     return this.charge.since === null && match.clock <= flick.at + TUNING.timing.good;
   }
 
@@ -1008,6 +1124,7 @@ class GameScene extends Phaser.Scene {
       return `toss${serveStroke({ kind: shot, curve: bend }, side)}`;
     }
     if (this.flicking(p, side)) return 'load-flick';
+    if (this.training && side === 0) return this.readyPose(p);
     // The ball is about to arrive: sink onto the knee on that side, ready to push off.
     const ahead = (ball.y - p.y) * dirOf(side);
     const view = this.views[side];
@@ -1018,7 +1135,7 @@ class GameScene extends Phaser.Scene {
       // The arrows held show which stroke is coming.
       const { since, way } = this.charge;
       const held = side === 0 && !this.cpus[0] && match.auto && since !== null;
-      const high = p.meet && p.meet.z - TABLE.z > TUNING.smashHeight + 2;
+      const high = p.meet && match.isHigh(p.meet);
       if (!view.load || !match.auto) view.load = { back: this.stroke(side) === 'backhand', high };
       const { back } = view.load;
       if (held && way.y < 0) return back ? 'load-cut-backhand' : 'load-cut';
@@ -1028,6 +1145,17 @@ class GameScene extends Phaser.Scene {
     return view.running && !this.paused ? 'run' : 'idle';
   }
 
+  /** In a practice the knees bend while the key is held, once the feet have arrived. */
+  readyPose(p) {
+    const { match } = this;
+    if (this.views[0].running && !this.paused) return 'run';
+    if (!match.ready || !match.inPlace) return 'idle';
+    const back = (p.meet?.hand ?? match.stance(0)) < 0;
+    if (match.stage === 'rally' && match.stroke.shot === 'cut') return back ? 'load-cut-backhand' : 'load-cut';
+    if (back) return 'load-backhand';
+    return p.meet && match.isHigh(p.meet) ? 'load-smash' : 'load';
+  }
+
   /** How far from its place in the rules a player is drawn, [sideways, in depth], so that the racket reaches the ball. */
   reachFor(p, side) {
     const { match } = this;
@@ -1035,8 +1163,12 @@ class GameScene extends Phaser.Scene {
     if ((match.phase === 'serve' || match.phase === 'toss') && match.server === side) {
       return this.dribble(side) ? null : [-dir * SERVING, 0];
     }
-    if (match.phase !== 'rally' || match.lastHitter === side) return null;
     const more = (hand) => -hand * dir * ((hand > 0 ? REACH.forehand : REACH.backhand) - REACH.rules);
+    if (match.phase !== 'rally' || match.lastHitter === side) {
+      // In a practice they already know the hand, and wait where the racket will reach the ball.
+      const hand = this.training && match.phase !== 'point' ? match.stance(side) : 0;
+      return hand ? [more(hand), this.views[side].depth] : null;
+    }
     if (p.meet) {
       if (match.clock < p.meet.from) return null;
       if (this.flicking(p, side)) {
@@ -1047,7 +1179,7 @@ class GameScene extends Phaser.Scene {
         const x = (ball.x - FLICK.right[side] - VIEW.width / 2) / project(0, y, 0).scale;
         return [x - p.meet.standX, y + dir * TUNING.area.near];
       }
-      const high = p.meet.hand > 0 && p.meet.z - TABLE.z > TUNING.smashHeight + 2;
+      const high = p.meet.hand > 0 && match.isHigh(p.meet);
       const feet = project(p.meet.x, p.meet.y, p.meet.z).y + HEIGHT[high ? 'high' : 'level'][side];
       return [more(p.meet.hand), Math.max(-28, Math.min(28, floorDepth(feet) - p.meet.standY))];
     }
@@ -1088,7 +1220,9 @@ class GameScene extends Phaser.Scene {
     const ball = this.shownBall();
     const finished = match.phase === 'point' || match.phase === 'over';
 
-    this.colon.setVisible(this.started && !match.noBall);
+    // While hitting to and fro the scoreboard counts the strokes in a row.
+    const counting = this.training && match.stage === 'rally';
+    this.colon.setText(counting ? String(match.streak) : ':').setScale((counting ? 1.4 : 1) / ZOOM).setVisible(this.started);
     this.floorShadows.clear().fillStyle(0x1a1c2c, 0.35);
     this.tableMarks.clear();
     match.players.forEach((p, side) => {
@@ -1098,11 +1232,11 @@ class GameScene extends Phaser.Scene {
       s.setPosition(feet.x, feet.y);
       this.floorShadows.fillEllipse(s.x, s.y - 2 * feet.scale, 78 * feet.scale, 13 * feet.scale);
       const swinging = s.anims.isPlaying && STROKES.includes(s.anims.getName())
-        && !(view.running && !s.anims.getName().startsWith('strike') && s.anims.currentFrame.index > RECOVERED);
+        && !((view.running || (side === 0 && match.ready)) && !s.anims.getName().startsWith('strike') && s.anims.currentFrame.index > RECOVERED);
       if (match.phase === 'over') this.loop(s, side === match.winner ? 'win' : 'lose');
       else if (!swinging) this.loop(s, this.pose(p, side));
-      this.scoreTexts[side].setText(String(match.scores[side])).setVisible(this.started && !match.noBall);
-      this.rubberTexts[side].setText(`${this.started && this.stage ? `${this.names[side]} · ` : ''}${RUBBERS[match.rubbers[side]].name} 러버`).setVisible(this.started && !this.training);
+      this.scoreTexts[side].setText(String(match.scores[side])).setVisible(this.started && !counting);
+      this.rubberTexts[side].setText(`${this.started && (this.stage || this.bout) ? `${this.names[side]} · ` : ''}${RUBBERS[match.rubbers[side]].name} 러버`).setVisible(this.started && !this.training);
       this.gameTexts[side].setText(String(match.games[side])).setVisible(this.started && match.bestOf > 1);
       this.serveTexts[side].setVisible(this.started && !finished && !this.training && match.server === side);
     });
@@ -1114,18 +1248,21 @@ class GameScene extends Phaser.Scene {
     if (over) this.overArm.setPosition(far.x, far.y).setFrame(over.frames[currentFrame.index - 1].textureFrame);
 
     const game = Math.min(match.bestOf, match.history.length + (match.gameWinner === null ? 1 : 0));
-    this.stageText.setText(this.started && match.bestOf > 1 ? `${this.stage ? `${this.stage} · ` : ''}${FORMATS[match.bestOf]} · ${game}게임` : '');
+    const stage = this.bout ? this.event?.stage : this.stage;
+    this.stageText.setText(this.started && match.bestOf > 1 ? `${stage ? `${stage} · ` : ''}${formatName(match)} · ${game}게임` : '');
 
     this.drawBall(ball);
     this.drawCue();
     this.drawCharge();
     this.drawGuide();
+    this.boutScreen.drawBout(this.bout && this.started ? match : null);
     for (const text of this.featureTexts.flat()) text.setVisible(this.auto);
 
     if (match.phase === 'over') {
-      const then = this.auto ? '곧 다음 경기를 시작합니다' : this.stage ? 'Space 또는 Enter로 대진표 보기' : 'Space 또는 Enter로 다시 하기';
-      this.hint.setText(`${match.bestOf > 1 ? `${this.bestOfLine()} · ` : ''}${then}${this.stage ? '' : ' · Esc 메뉴'}`);
+      const then = this.bout ? 'Space 또는 Enter로 계속' : this.auto ? '곧 다음 경기를 시작합니다' : this.stage ? 'Space 또는 Enter로 대진표 보기' : 'Space 또는 Enter로 다시 하기';
+      this.hint.setText(`${match.bestOf > 1 ? `${this.bestOfLine()} · ` : ''}${then}${this.stage || this.bout ? '' : ' · Esc 메뉴'}`);
     } else if (this.training) this.hint.setText(this.practiceLine());
+    else if (this.bout) this.hint.setText(match.phase === 'point' ? this.lastPoint ?? '' : '');
     else if (this.started && match.phase === 'point') this.hint.setText(this.lastPoint ?? '');
     else if (this.drill) this.hint.setText(`${match.lesson.name}: ${match.auto ? match.lesson.tip.replace(/^(앞으로 나가|뒤에서) /, '') + (match.lesson.y > 0 && match.lesson.x <= 0 ? ' · 초록 고리에 Space: 치키타' : '') : match.lesson.tip} · 1~9 공 선택, 0 섞어서`);
     else if (this.started && this.ideaLine() && match.rally <= 2) this.hint.setText(this.ideaLine());
@@ -1145,38 +1282,42 @@ class GameScene extends Phaser.Scene {
     const { match } = this;
     const { meet, pressedAt } = match.players[0];
     if (!this.started || !match.auto || this.cpus[0] || !meet || pressedAt !== null || match.phase !== 'rally') return;
+    const { perfect, good, flick: early } = TUNING.timing;
+    const ease = (shot) => match.easeOf(match.players[0], shot);
     // A short ball gives two chances: green for a chiquita, then the usual one.
     const { flick } = meet;
     const soon = flick ? flick.at - match.clock : 0;
-    const open = flick && soon < 0.55 && soon > -TUNING.timing.good * TUNING.timing.flick;
+    const open = flick && soon < 0.55 && soon > -good * early * ease('flick');
     if (open) {
       const spot = project(flick.x, flick.y, flick.z);
-      const now = Math.abs(soon) <= TUNING.timing.perfect * TUNING.timing.flick;
+      const now = Math.abs(soon) <= perfect * early * ease('flick');
       this.cue.lineStyle(now ? 2.5 : 1.5, now ? 0xffffff : 0x6dff8b, match.canReturn === 0 ? 1 : 0.55)
         .strokeCircle(spot.x, spot.y, 7 + Math.max(0, soon) * 60);
     }
     const left = meet.at - match.clock;
-    if (left > 0.55 || left < -TUNING.timing.good) return;
+    const high = match.isHigh(meet);
+    const usual = ease(high ? 'smash' : 'drive');
+    if (left > 0.55 || left < -good * usual) return;
     const at = project(meet.x, meet.y, meet.z);
-    const now = Math.abs(left) <= TUNING.timing.perfect;
-    const high = meet.z - TABLE.z > TUNING.smashHeight + 2;
+    const now = Math.abs(left) <= perfect * usual;
     this.cue.lineStyle(now ? 2.5 : 1.5, high ? 0xff5a4d : now ? 0xffffff : 0xffe478, open ? 0.3 : match.canReturn === 0 ? 1 : 0.55)
       .strokeCircle(at.x, at.y, 7 + Math.max(0, left) * 60);
   }
 
   /** A bar beside the player: how much spin is loaded, in the colour of that spin. */
   drawCharge() {
-    const { match, charge } = this;
-    if (!this.started || !match.auto || this.cpus[0] || charge.since === null) return;
+    const { match, charge, training } = this;
+    if (!this.started || !match.auto || this.cpus[0] || (training ? !match.ready : charge.since === null)) return;
     const s = this.sprites[0];
-    const { x, y } = charge.way;
+    const { x, y } = training ? { x: 0, y: match.stroke.shot === 'cut' && match.stage === 'rally' ? -1 : 1 } : charge.way;
+    const level = training ? match.gathered : charge.level(match);
     const color = y > 0 ? TRAILS.top : y < 0 ? TRAILS.back : TRAILS.side;
     const height = 46;
     const left = s.x - 66;
     const top = s.y - 92;
     this.cue.fillStyle(0x1a1c2c, 0.8).fillRect(left - 1, top - 1, 8, height + 2);
-    const fill = Math.max(2, height * charge.level(match));
-    this.cue.fillStyle(color, 1).fillRect(left, top + height - fill, 6, fill);
+    const fill = Math.max(2, height * level);
+    this.cue.fillStyle(training && level >= 1 ? 0xffffff : color, 1).fillRect(left, top + height - fill, 6, fill);
     if (y !== 0 && x !== 0) this.cue.fillStyle(TRAILS.side, 1).fillRect(left + 4, top + height - fill, 2, fill);
   }
 
@@ -1186,15 +1327,11 @@ class GameScene extends Phaser.Scene {
     const behindTable = ball.y > TABLE.y;
     const depth = behindTable ? 2.6 : ball.y > 0 ? 3.8 : 6;
     this.ball.setPosition(at.x, at.y).setDepth(depth)
-      .setFrame(String(ball.y > 40 ? 0 : ball.y > -80 ? 1 : 2)).setVisible(match.phase !== 'over' && !match.noBall);
+      .setFrame(String(ball.y > 40 ? 0 : ball.y > -80 ? 1 : 2)).setVisible(match.phase !== 'over');
 
     // The shadow shows where the ball is over the table or floor.
     const onTable = Math.abs(ball.x) <= TABLE.x && Math.abs(ball.y) <= TABLE.y && ball.z >= TABLE.z;
-    if (match.target) {
-      const spot = project(match.target.x, match.target.y, TABLE.z);
-      this.tableMarks.lineStyle(1.5, 0x6dff8b, 1).strokeEllipse(spot.x, spot.y, 2 * TARGET * spot.scale, 0.84 * TARGET * spot.scale);
-    }
-    if (match.phase !== 'over' && !match.noBall) {
+    if (match.phase !== 'over') {
       const under = project(ball.x, ball.y, onTable ? TABLE.z : 0);
       const layer = onTable ? this.tableMarks : this.floorShadows;
       layer.fillStyle(0x1a1c2c, 0.5).fillEllipse(under.x, under.y, 8 * under.scale, 4 * under.scale);
